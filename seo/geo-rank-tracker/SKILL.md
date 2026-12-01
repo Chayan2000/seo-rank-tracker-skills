@@ -29,16 +29,22 @@ Load `live-browser-control` too; this skill assumes browser_exec is attached to 
 | Keywords | Pasted list, or a sheet tab (read via the gviz CSV endpoint, see the `live-browser-control` skill's google-docs reference) |
 | Client domain | Sheet "Index" tab, or ask. Bare domain, e.g. `example-law.com` |
 | Location | Derive from keywords (e.g. "New Jersey" -> Newark NJ). Coordinates table below |
-| Depth | 2 pages (~top 20) |
+| Depth | **Always ask** (step 2): pages to check -> `pages=`. Top 20 = 2, top 50 = 5, top 100 = 10 |
 | VPN | Always ask first (step 2). Never assume one |
 | AI Overview check | Off. Pass `aio=True` only when the user asks for AI Overview mentions/citations in this request |
 | Brand name | Only needed with `aio=True`: business name as Google shows it (e.g. "Example Law LLC"), passed as `brand=`. It's needed to match Google Business cards, which carry no domain. Ask for it if it's unknown; defaults to the domain stem |
 
 Locations: Newark NJ `40.7357,-74.1724` · New York NY `40.7128,-74.0060` · Los Angeles `34.0522,-118.2437` · Chicago `41.8781,-87.6298` · Houston `29.7604,-95.3698` · Miami `25.7617,-80.1918`. Others: look up lat/lon.
 
-## 2. Ask about the VPN (always, before setup)
+## 2. Ask about depth and VPN (always, before setup)
 
-A VPN is optional. Ask with `clarify` in the same form as any missing inputs:
+Ask both in ONE `clarify` form, together with any missing inputs.
+
+**Depth: how many SERP pages to check.** Choices: top 20 (`pages=2`), top 50 (`pages=5`), top 100 (`pages=10`); accept any other number. Tell the user the time cost: ~10 s per page per keyword. For example, 14 keywords at top 100 is about 25-30 min, versus ~8 min at top 20. Google often stops early: one query ended at page 8 with 72 results and an "omitted some entries" note. The report then says `not in top 72 (Google ended at page 8)`; that's Google's limit, not a failed check. The script doesn't click "repeat the search with the omitted results included", so positions reflect what a normal searcher sees.
+
+Deep checks mean many more Google requests, so CAPTCHAs are more likely: a 10-page check from a home IP with no VPN hit one partway through. At top 50/100 for many keywords, mention that a VPN (which allows IP rotation) helps.
+
+**VPN.** A VPN is optional. Offer:
 
 - **No VPN**: the device-location override alone pins the search city. Tested from an Indian IP: Google's footer showed "Newark, NJ - From your device" and results were local. Pass `vpn='none'`.
 - **I'll turn it on myself** (desktop app or browser extension): wait for the user to say it's on, then pass `vpn='user'`.
@@ -46,7 +52,7 @@ A VPN is optional. Ask with `clarify` in the same form as any missing inputs:
 
 For a VPN, also confirm the country (default US; pass `vpn_country='US'`).
 
-**Browser VPN extensions:** the default private window is a fresh incognito-style context, and extensions don't run there. `rc_setup` checks the public IP *from inside the search window* and returns `VPN_NOT_ACTIVE` if the country is wrong. If that happens with an extension, ask the user to enable **Allow in Incognito** for it (`chrome://extensions` -> Details) and re-run `rc_setup` (untested whether that covers this window). The fallback, `window='normal'`, opens the search window in the user's normal profile, where the extension runs. In testing, the normal profile got Google CAPTCHAs on every search while the private window from the same IP didn't, so use it only as a last resort and warn the user.
+**Browser VPN extensions:** the default private window is a fresh incognito-style context, and extensions don't run there. `rc_setup` checks the public IP *from inside the search window* and returns `VPN_NOT_ACTIVE` if the country is wrong. If that happens with an extension, ask the user to enable **Allow in Incognito** for it (`chrome://extensions` -> Details) and re-run `rc_setup` (untested whether that covers this window). The fallback, `window='normal'`, opens the search window in the user's normal profile, where the extension runs. In testing, the normal profile got Google CAPTCHAs on every search while the private window from the same IP didn't, and the flag then follows the user's own Google searches for hours. Use it only as a last resort, warn the user first, and never run test searches in it.
 
 ### Hermes turns on the VPN (Surfshark desktop app, via computer_use)
 
@@ -63,7 +69,7 @@ In browser_exec (session `mychrome`, timeout_s 300):
 
 ```python
 import os; exec(open(os.path.expandvars(r'%LOCALAPPDATA%\hermes\skills\seo\geo-rank-tracker\scripts\rank_check.py'), encoding='utf-8').read(), globals())
-print(rc_setup(client='example-law.com', keywords=[...], lat=40.7357, lon=-74.1724, place='Newark', label='ExampleLaw', pages=2,
+print(rc_setup(client='example-law.com', keywords=[...], lat=40.7357, lon=-74.1724, place='Newark', label='ExampleLaw', pages=5,   # depth from step 2
                vpn='none'))   # or vpn='user' / vpn='agent' (+ vpn_country='US') per step 2
 # AI Overview citations requested: add  brand='Example Law LLC', aio=True
 ```
@@ -110,7 +116,7 @@ With the check off, progress lines show `AIO present` / `no AIO`, and the CSV ha
 print(rc_finish())   # writes CSV, returns markdown table + path, closes the private window
 ```
 
-Report saved to `~/Documents/Rank Reports/<label>_<YYYY-MM-DD>.csv` (columns: keyword, position, page, ranking_url, change_vs_last, also_appears, ai_overview, aio_sources_total, aio_position, aio_change_vs_last, aio_listed_as, aio_text_mention, aio_source_list, location, checked_depth, checked_at). Show the markdown table and deliver the CSV with `MEDIA:<path>`.
+Report saved to `~/Documents/Rank Reports/<label>_<YYYY-MM-DD>.csv` (columns: keyword, position, page, ranking_url, change_vs_last, also_appears, ai_overview, aio_sources_total, aio_position, aio_change_vs_last, aio_listed_as, aio_text_mention, aio_source_list, location, checked_depth, serp_end, checked_at). Show the markdown table and deliver the CSV with `MEDIA:<path>`.
 
 If Hermes turned the VPN on (`vpn='agent'`), disconnect it (computer_use: Surfshark -> **Disconnect**, verify ipinfo shows the home country) unless the user wants it kept on. If the user turned it on, leave it alone.
 
@@ -140,7 +146,11 @@ This skill and `live-browser-control` are mirrored in the user's **public** repo
 
 1. Copy both skill folders into the clone (delete the old folder first, then `cp -r` it in, so you don't end up with nested folders), and remove `__pycache__`.
 2. Before committing, grep the clone for client names and domains, sheet IDs, emails and passwords. Examples must stay generic (`example-law.com`, "Example Law LLC", `<competitor-domain>`) because the repo is public. Write examples in the local skill the same way, so syncing never reintroduces client data.
-3. Commit, push, and confirm with `gh api repos/<owner>/<repo>/commits/main`.
+3. Commit and push **without** `-q ... | tail`, which hides a push that didn't happen. Then confirm the push landed: `git rev-parse HEAD` must equal `gh api repos/<owner>/<repo>/commits/main --jq .sha`. Compare SHAs, not commit messages.
+4. If the repo ever needs to go public (or have client data purged), scrub the files first, then replace the history with one orphan commit (`git checkout --orphan fresh`, commit, `git branch -D main`, `git branch -m main`, `git push -f origin main`). Old commits still carry the client data. Do this before `gh repo edit --visibility public --accept-visibility-change-consequences`, then verify with a logged-out `curl` (HTTP 200).
+5. After a repo rename (`gh repo rename`), update `git remote set-url`, the README title, the local clone folder name, and the memory entry that records the repo.
+
+- Give the user a short plain-language report after changes: what changed, what was tested, and what's left. Mention side effects on their machine (VPN state, flagged searches in their normal Chrome).
 
 ## Maintaining the script
 

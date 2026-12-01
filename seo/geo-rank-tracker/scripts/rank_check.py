@@ -271,6 +271,8 @@ def _check(st, kw):
             c = _center('a#pnnext'); time.sleep(0.4)
             _vclick(*c); _settle()
         else:
+            if p < st['pages']:
+                rec['serp_end'] = p  # Google ran out of pages before the requested depth
             break
     rec['checked'] = offset
     rec['also'] = list(dict.fromkeys(rec['also']))
@@ -351,8 +353,8 @@ def rc_setup(client, keywords, lat, lon, place='', label='', pages=2, hl='en', g
     _window_ip(st); _save(st)
     geo = cdp('Runtime.evaluate', _response_timeout=15, awaitPromise=True, returnByValue=True,
               expression="new Promise(r=>navigator.geolocation.getCurrentPosition(p=>r(p.coords.latitude.toFixed(4)+','+p.coords.longitude.toFixed(4)),e=>r('ERR '+e.message),{timeout:8000}))")
-    return 'setup ok: %d keywords, client=%s, brands=%s, AI Overview check=%s, vpn=%s, window=%s/%s, device geo=%s\n%s' % (
-        len(st['keywords']), client, st['brands'], 'ON' if st['aio'] else 'off', vpn, window, vis, geo.get('result', {}).get('value'), _ip_line(st))
+    return 'setup ok: %d keywords, client=%s, brands=%s, depth=%d pages (top ~%d), AI Overview check=%s, vpn=%s, window=%s/%s, device geo=%s\n%s' % (
+        len(st['keywords']), client, st['brands'], pages, pages * 10, 'ON' if st['aio'] else 'off', vpn, window, vis, geo.get('result', {}).get('value'), _ip_line(st))
 
 
 def rc_new_window():
@@ -400,7 +402,8 @@ def rc_run(n=4):
             return '\n'.join(lines + ['CAPTCHA on "%s" (attempt %d/%d): window closed. Next: %s, then call rc_new_window() and rc_run again' % (kw, st['captcha_streak'], MAX_ROTATIONS, todo)])
         st['captcha_streak'] = 0
         st['results'].append(rec); st['next'] += 1; _save(st)
-        pos = '#%d (p%d)' % (rec['position'], rec['page']) if rec['position'] else 'not in top %d' % rec['checked']
+        pos = '#%d (p%d)' % (rec['position'], rec['page']) if rec['position'] else 'not in top %d%s' % (
+            rec['checked'], ' (Google ended at page %d)' % rec['serp_end'] if rec.get('serp_end') else '')
         aio = ('AIO present' if rec['aio'] else 'no AIO') if not st.get('aio') else 'no AIO' if not rec['aio'] else ('AIO #%d of %d' % (rec['aio_pos'], rec['aio_total']) if rec.get('aio_pos') else 'AIO: not listed (%d sources)%s' % (rec.get('aio_total', 0), ', named in text' if rec.get('aio_mention') else ''))
         lines.append('%d/%d %s -> %s | %s %s| %s' % (st['next'], len(st['keywords']), kw, pos, aio,
                      ('| also: %s ' % rec['also'][0]) if rec['also'] else '', rec['location']))
@@ -428,7 +431,7 @@ def rc_finish(close_window=True):
     prev = _previous(st['label'], path)
     cols = ['keyword', 'position', 'page', 'ranking_url', 'change_vs_last', 'also_appears', 'ai_overview',
             'aio_sources_total', 'aio_position', 'aio_change_vs_last', 'aio_listed_as', 'aio_text_mention',
-            'aio_source_list', 'location', 'checked_depth', 'checked_at']
+            'aio_source_list', 'location', 'checked_depth', 'serp_end', 'checked_at']
     if not st.get('aio'):  # AI Overview check not requested: keep only the yes/no presence column
         cols = [c for c in cols if not c.startswith('aio_')]
 
@@ -456,7 +459,8 @@ def rc_finish(close_window=True):
                      'aio_listed_as': r.get('aio_listed_as', ''),
                      'aio_text_mention': ('yes' if r.get('aio_mention') else 'no') if r['aio'] else '',
                      'aio_source_list': ' | '.join(r.get('aio_sources', [])),
-                     'location': r['location'], 'checked_depth': r['checked'], 'checked_at': r['at']})
+                     'location': r['location'], 'checked_depth': r['checked'],
+                     'serp_end': ('page %d' % r['serp_end']) if r.get('serp_end') else '', 'checked_at': r['at']})
     with open(path, 'w', newline='', encoding='utf-8-sig') as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction='ignore'); w.writeheader(); w.writerows(rows)
     md = ['| Keyword | Position | Change | AI Overview | Ranking URL |', '|---|---|---|---|---|']
@@ -469,7 +473,7 @@ def rc_finish(close_window=True):
             aio = '#%s of %s' % (r['aio_position'], r['aio_sources_total'])
         else:
             aio = 'not listed (%s sources)%s' % (r['aio_sources_total'], '; named in text' if r['aio_text_mention'] == 'yes' else '')
-        md.append('| %s | %s | %s | %s | %s |' % (r['keyword'], r['position'] or '— (not in top %s)' % r['checked_depth'],
+        md.append('| %s | %s | %s | %s | %s |' % (r['keyword'], r['position'] or '— (not in top %s%s)' % (r['checked_depth'], '; Google ended at %s' % r['serp_end'] if r.get('serp_end') else ''),
                                                 r['change_vs_last'] or '', aio, r['ranking_url'] or ''))
     if close_window and (st.get('ctx') or st.get('tid')):
         _close_window(st); _save(st)
