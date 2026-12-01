@@ -1,4 +1,4 @@
-# hermes-skills
+# seo-rank-tracker-skills
 
 Custom [Hermes Agent](https://hermes-agent.nousresearch.com) skills.
 
