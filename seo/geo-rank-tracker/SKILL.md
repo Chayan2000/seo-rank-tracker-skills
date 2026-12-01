@@ -10,9 +10,9 @@ metadata:
     related_skills: [live-browser-control, computer-use]
 ---
 
-# Geo Rank Tracker (location-based Google rankings, VPN + visible cursor)
+# Geo Rank Tracker (location-based Google rankings, visible cursor)
 
-Checks where a client's domain ranks on Google for a keyword list, searching **one keyword at a time in a visible Chrome window** with a purple cursor, from a US location (VPN + device location override). Produces a CSV report with change vs. the previous run.
+Checks where a client's domain ranks on Google for a keyword list, searching **one keyword at a time in a visible Chrome window** with a purple cursor, from a chosen location (device location override, optionally plus a VPN). Produces a CSV report with change vs. the previous run.
 
 Load `live-browser-control` too; this skill assumes browser_exec is attached to the user's live Chrome (session `mychrome`).
 
@@ -30,17 +30,32 @@ Load `live-browser-control` too; this skill assumes browser_exec is attached to 
 | Client domain | Sheet "Index" tab, or ask. Bare domain, e.g. `example-law.com` |
 | Location | Derive from keywords (e.g. "New Jersey" -> Newark NJ). Coordinates table below |
 | Depth | 2 pages (~top 20) |
-| VPN country | US (Surfshark) |
-| Brand name | Business name as Google shows it (e.g. "Example Law LLC"), passed as `brand=`. Needed to match Google Business cards in AI Overviews, which carry no domain. Defaults to the domain stem |
+| VPN | Always ask first (step 2). Never assume one |
+| AI Overview check | Off. Pass `aio=True` only when the user asks for AI Overview mentions/citations in this request |
+| Brand name | Only needed with `aio=True`: business name as Google shows it (e.g. "Example Law LLC"), passed as `brand=`. It's needed to match Google Business cards, which carry no domain. Ask for it if it's unknown; defaults to the domain stem |
 
 Locations: Newark NJ `40.7357,-74.1724` · New York NY `40.7128,-74.0060` · Los Angeles `34.0522,-118.2437` · Chicago `41.8781,-87.6298` · Houston `29.7604,-95.3698` · Miami `25.7617,-80.1918`. Others: look up lat/lon.
 
-## 2. Connect the VPN (computer_use)
+## 2. Ask about the VPN (always, before setup)
 
-1. `curl -s https://ipinfo.io/json`: if already `country: US`, skip.
+A VPN is optional. Ask with `clarify` in the same form as any missing inputs:
+
+- **No VPN**: the device-location override alone pins the search city. Tested from an Indian IP: Google's footer showed "Newark, NJ - From your device" and results were local. Pass `vpn='none'`.
+- **I'll turn it on myself** (desktop app or browser extension): wait for the user to say it's on, then pass `vpn='user'`.
+- **Hermes turns it on**: only for a desktop VPN app; steps below. Pass `vpn='agent'`.
+
+For a VPN, also confirm the country (default US; pass `vpn_country='US'`).
+
+**Browser VPN extensions:** the default private window is a fresh incognito-style context, and extensions don't run there. `rc_setup` checks the public IP *from inside the search window* and returns `VPN_NOT_ACTIVE` if the country is wrong. If that happens with an extension, ask the user to enable **Allow in Incognito** for it (`chrome://extensions` -> Details) and re-run `rc_setup` (untested whether that covers this window). The fallback, `window='normal'`, opens the search window in the user's normal profile, where the extension runs. In testing, the normal profile got Google CAPTCHAs on every search while the private window from the same IP didn't, so use it only as a last resort and warn the user.
+
+### Hermes turns on the VPN (Surfshark desktop app, via computer_use)
+
+1. `curl -s https://ipinfo.io/json`: if already in the right country, skip.
 2. Launch: `powershell.exe -NoProfile -Command "Start-Process -FilePath 'C:\Program Files\Surfshark\Surfshark.exe'"`, wait ~8s.
 3. `computer_use capture app=Surfshark mode=som` -> click the **United States** button under Recent locations (or search box -> "United States"). A "switch location?" dialog may appear -> click **Continue**.
-4. Re-check ipinfo until `country: US`. Tell the user the whole PC now routes via the VPN.
+4. Re-check ipinfo until it shows the right country. Tell the user the whole PC now routes via the VPN.
+
+Other desktop VPN apps work the same way with computer_use (capture, find the connect/location control), but only Surfshark has been tested.
 
 ## 3. Set up the private search window
 
@@ -48,10 +63,12 @@ In browser_exec (session `mychrome`, timeout_s 300):
 
 ```python
 import os; exec(open(os.path.expandvars(r'%LOCALAPPDATA%\hermes\skills\seo\geo-rank-tracker\scripts\rank_check.py'), encoding='utf-8').read(), globals())
-print(rc_setup(client='example-law.com', keywords=[...], lat=40.7357, lon=-74.1724, place='Newark', label='ExampleLaw', pages=2, brand='Example Law LLC'))
+print(rc_setup(client='example-law.com', keywords=[...], lat=40.7357, lon=-74.1724, place='Newark', label='ExampleLaw', pages=2,
+               vpn='none'))   # or vpn='user' / vpn='agent' (+ vpn_country='US') per step 2
+# AI Overview citations requested: add  brand='Example Law LLC', aio=True
 ```
 
-`rc_setup` opens a separate incognito-style window in the user's Chrome (no logins -> unpersonalised results), brings it to the front, grants + overrides geolocation, and saves state to the workspace. It replaces any previous run's state, so only call it for a NEW run.
+`rc_setup` opens a separate incognito-style window in the user's Chrome (no logins -> unpersonalised results), brings it to the front, grants + overrides geolocation, checks the public IP seen from that window, and saves state to the workspace. Read the `window IP` line and stop on `VPN_NOT_ACTIVE`. It replaces any previous run's state, so only call it for a NEW run.
 
 ## 4. Run in batches
 
@@ -64,12 +81,12 @@ print(rc_run(4))   # 4 keywords per call, ~30-45 s each
 
 - Use timeout_s 600. Give the user a one-line progress update between batches.
 - First keyword also clicks Google's footer **Update location** so the footer reads "<place> - From your device"; `rc_run` reports the footer location, so confirm it shows the intended place.
-- If it returns `CAPTCHA` (the script has already closed the private window), rotate the VPN and retry. This is the user's preferred method; don't hand the CAPTCHA to the user first:
-  1. Note the current IP (`curl -s https://ipinfo.io/json`), then wait ~10 s.
-  2. computer_use: Surfshark -> **Disconnect** (or **Pause**), wait ~5 s, click **United States** under Recent locations (click **Continue** if a dialog appears).
-  3. Poll ipinfo until `country: US` **and a different IP** from step 1. If the IP is unchanged, disconnect and pick another US city from the search box (for example "Chicago" or "Dallas"). The geolocation override still pins the search location.
-  4. `print(rc_new_window())` then `print(rc_run(4))`. The same keyword is retried, and earlier results are kept.
-  5. After 3 consecutive CAPTCHAs (`MAX_ROTATIONS`), `rc_run` returns `CAPTCHA_GIVE_UP` and **leaves the window open**. Only then ask the user to solve it in that window, or to pause. Once they say done, call `rc_run` again; the streak resets on the next successful keyword.
+- If it returns `CAPTCHA`, the script has already closed the window, and its message says what to do next based on the VPN mode. This is the user's preferred method; don't hand the CAPTCHA to the user first:
+  - `vpn='agent'`: note the current IP, wait ~10 s. Then computer_use: Surfshark -> **Disconnect** (or **Pause**), wait ~5 s, click the country under Recent locations (**Continue** if asked). Poll ipinfo until it shows the right country **and a different IP**. If the IP is unchanged, pick another city from the search box (for example "Chicago" or "Dallas").
+  - `vpn='user'`: ask the user to reconnect or switch servers, and wait for their confirmation.
+  - `vpn='none'`: wait ~60 s.
+  - Then `print(rc_new_window())` and `print(rc_run(4))`. The same keyword is retried, earlier results are kept. `rc_new_window` re-checks the window IP and flags `SAME IP` if a reconnect didn't change it.
+  - After 3 consecutive CAPTCHAs (`MAX_ROTATIONS`), `rc_run` returns `CAPTCHA_GIVE_UP` and **leaves the window open**. Only then ask the user to solve it there, or to pause. Once they say done, call `rc_run` again.
 - `NO_WINDOW` means a CAPTCHA closed the window and the rotation steps above haven't been done yet.
 - If it returns `HIDDEN`: the window lost visibility (covered/minimised; Chrome throttles it and CDP calls time out). Ask the user to leave the Chrome window visible, then retry.
 
@@ -82,6 +99,7 @@ Off by default: a normal rank check only records whether an AI Overview is prese
    - **panel**: a side list of source cards (site name, title, favicon); read the expanded list.
    - **cards**: source cards under the text (`role=list`), plus 🔗 chips (`button[aria-label="Related results"]`) whose pop-ups can cite extra sources; it clicks each chip, adds new sources, presses Escape.
 3. Each source's site comes from the favicon URL (`faviconV2?url=`) or a non-Google URL in the card; cards with a Google favicon are **Google Business** cards and are matched by brand name.
+   The list is read from the DOM after **Show all**, so off-screen entries in a scrollable panel are included; no scroll pass is needed (the user confirmed it's optional). A long list could still lazy-load more on scroll, which hasn't been tested, so if a count looks short, scroll the panel and re-read.
 4. Position = the client's place in that list (first match). The client card is outlined in purple and the cursor rests on it. It also records whether the brand is named in the overview text (`aio_text_mention`).
 
 With the check off, progress lines show `AIO present` / `no AIO`, and the CSV has no `aio_*` columns. With it on, progress lines read `AIO #4 of 8`, `AIO: not listed (9 sources)` (plus `, named in text` when applicable), or `no AIO`.
@@ -94,11 +112,12 @@ print(rc_finish())   # writes CSV, returns markdown table + path, closes the pri
 
 Report saved to `~/Documents/Rank Reports/<label>_<YYYY-MM-DD>.csv` (columns: keyword, position, page, ranking_url, change_vs_last, also_appears, ai_overview, aio_sources_total, aio_position, aio_change_vs_last, aio_listed_as, aio_text_mention, aio_source_list, location, checked_depth, checked_at). Show the markdown table and deliver the CSV with `MEDIA:<path>`.
 
-Then disconnect the VPN (computer_use: Surfshark -> **Disconnect**, verify ipinfo shows the home country) unless the user wants it kept on.
+If Hermes turned the VPN on (`vpn='agent'`), disconnect it (computer_use: Surfshark -> **Disconnect**, verify ipinfo shows the home country) unless the user wants it kept on. If the user turned it on, leave it alone.
 
 ## Rules
 
-- Never solve or bypass a CAPTCHA programmatically. Rotate the VPN and use a fresh window (step 4), and hand it to the user only after 3 failed rotations.
+- Never solve or bypass a CAPTCHA programmatically. Retry per step 4 and hand it to the user only after 3 failed attempts.
+- Never connect a VPN without the user choosing that in step 2, and never touch a VPN the user runs themselves.
 - Position counts organic results only (ads, local pack, PAA, AI Overview excluded). `also_appears` lists other links to the client domain on the page (e.g. local-pack Website button).
 - Don't edit the client's Google Sheet unless asked; offer to paste the results in.
 - Don't repeat passwords seen in client sheets.
@@ -115,8 +134,17 @@ Then disconnect the VPN (computer_use: Surfshark -> **Disconnect**, verify ipinf
 - To test AI Overview matching without the real client, run with a competitor that's cited (e.g. `client='<competitor-domain>', brand='<Competitor Name>'` on a keyword whose overview cites it).
 - To sanity-check the parser, run one branded query (e.g. "<brand> <main service>"): the client should come back #1 and be outlined in purple.
 
+## Publishing to GitHub
+
+This skill and `live-browser-control` are mirrored in the user's **public** repo (see memory for the repo and clone path). The mirror isn't auto-synced. After editing either skill:
+
+1. Copy both skill folders into the clone (delete the old folder first, then `cp -r` it in, so you don't end up with nested folders), and remove `__pycache__`.
+2. Before committing, grep the clone for client names and domains, sheet IDs, emails and passwords. Examples must stay generic (`example-law.com`, "Example Law LLC", `<competitor-domain>`) because the repo is public. Write examples in the local skill the same way, so syncing never reintroduces client data.
+3. Commit, push, and confirm with `gh api repos/<owner>/<repo>/commits/main`.
+
 ## Maintaining the script
 
 - Edit `scripts/rank_check.py` with a plain Python read/replace/write, not `skill_manage` patch. The embedded JS regexes and `\n` escapes trigger the patch tool's escape-drift refusal.
 - After every edit, `ast.parse` the file and list its top-level `def`s. Slicing out one function can silently delete its neighbor (for example `rc_setup`), which only surfaces as a NameError at run time.
+- When a report mode drops CSV columns, keep `csv.DictWriter(..., extrasaction='ignore')`; row dicts always carry every key, and the default `raise` aborts the report.
 - Test the CAPTCHA paths without Google by temporarily replacing `_check` with `lambda st, kw: {'captcha': True}`, then restoring it. Delete `TEST_*` reports afterwards so they don't become the baseline for `change_vs_last`.

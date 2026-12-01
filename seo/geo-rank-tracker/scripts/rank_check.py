@@ -279,23 +279,58 @@ def _check(st, kw):
 
 # ---------- public API ----------
 
-def _open_window(hl, gl):
-    ctx = cdp('Target.createBrowserContext')['browserContextId']
-    tid = cdp('Target.createTarget', url='https://www.google.com/?hl=%s&gl=%s' % (hl, gl),
-              browserContextId=ctx, newWindow=True)['targetId']
-    cdp('Browser.grantPermissions', permissions=['geolocation'], origin='https://www.google.com', browserContextId=ctx)
+def _open_window(hl, gl, private=True):
+    """private=True: isolated incognito-style context (no logins, no extensions).
+    private=False: new window in the user's normal profile, so a browser VPN extension applies."""
+    url = 'https://www.google.com/?hl=%s&gl=%s' % (hl, gl)
+    if private:
+        ctx = cdp('Target.createBrowserContext')['browserContextId']
+        tid = cdp('Target.createTarget', url=url, browserContextId=ctx, newWindow=True)['targetId']
+        cdp('Browser.grantPermissions', permissions=['geolocation'], origin='https://www.google.com', browserContextId=ctx)
+    else:
+        ctx = None
+        tid = cdp('Target.createTarget', url=url, newWindow=True)['targetId']
+        cdp('Browser.grantPermissions', permissions=['geolocation'], origin='https://www.google.com')
     return ctx, tid
 
 
 def _close_window(st):
     try:
-        cdp('Target.disposeBrowserContext', browserContextId=st['ctx'])
+        if st.get('ctx'):
+            cdp('Target.disposeBrowserContext', browserContextId=st['ctx'])
+        elif st.get('tid'):
+            cdp('Target.closeTarget', targetId=st['tid'])
     except Exception:
         pass
     st['ctx'] = st['tid'] = None
 
 
-def rc_setup(client, keywords, lat, lon, place='', label='', pages=2, hl='en', gl='us', brand=None, aio=False):
+def _window_ip(st):
+    """Public IP as seen FROM the search window (catches a browser VPN that doesn't apply there)."""
+    try:
+        goto_url('https://ipinfo.io/json'); wait_for_load(); time.sleep(0.5)
+        d = json.loads(js('document.body.innerText'))
+        info = {'ip': d.get('ip', ''), 'city': d.get('city', ''), 'country': d.get('country', '')}
+    except Exception as e:
+        info = {'ip': '', 'city': '', 'country': '', 'error': str(e)[:80]}
+    goto_url('https://www.google.com/?hl=%s&gl=%s' % (st['hl'], st['gl'])); _settle()
+    st['ip'] = info
+    return info
+
+
+def _ip_line(st):
+    ip = st.get('ip') or {}
+    line = 'window IP %s (%s, %s)' % (ip.get('ip') or '?', ip.get('city') or '?', ip.get('country') or '?')
+    want = st.get('vpn_country', st['gl']).upper()
+    if st.get('vpn') in ('agent', 'user') and ip.get('country', '').upper() != want:
+        line += ('\nVPN_NOT_ACTIVE: the search window is not on a %s IP. Stop and tell the user. '
+                 'If they use a browser VPN extension: it does not run in the private window; '
+                 'either allow it in Incognito (chrome://extensions -> Details) or re-run rc_setup with window=\'normal\'.' % want)
+    return line
+
+
+def rc_setup(client, keywords, lat, lon, place='', label='', pages=2, hl='en', gl='us', brand=None, aio=False,
+             vpn='none', window='private', vpn_country=None):
     """Start a NEW run: private window in the user's Chrome, location override, fresh state."""
     if os.path.exists(_STATE):
         try:
@@ -303,31 +338,36 @@ def rc_setup(client, keywords, lat, lon, place='', label='', pages=2, hl='en', g
         except Exception:
             pass
     client = client.lower().replace('https://', '').replace('http://', '').replace('www.', '').strip('/')
-    ctx, tid = _open_window(hl, gl)
+    ctx, tid = _open_window(hl, gl, private=(window != 'normal'))
     st = dict(client=client, keywords=[k.strip() for k in keywords if k.strip()], lat=lat, lon=lon,
               place=place, label=label or client.split('.')[0], pages=pages, hl=hl, gl=gl,
               ctx=ctx, tid=tid, next=0, results=[], loc_ok=False, rotations=0, captcha_streak=0, aio=bool(aio),
+              vpn=vpn, window=window, vpn_country=(vpn_country or gl).upper(),
               started=datetime.datetime.now().strftime('%Y-%m-%d %H:%M'))
     brands = [client.split('.')[0]] + ([brand] if isinstance(brand, str) else list(brand or []))
     st['brands'] = list(dict.fromkeys(t for t in map(_norm, brands) if len(t) >= 4))
     _save(st)
     vis = _attach(st); wait_for_load()
+    _window_ip(st); _save(st)
     geo = cdp('Runtime.evaluate', _response_timeout=15, awaitPromise=True, returnByValue=True,
               expression="new Promise(r=>navigator.geolocation.getCurrentPosition(p=>r(p.coords.latitude.toFixed(4)+','+p.coords.longitude.toFixed(4)),e=>r('ERR '+e.message),{timeout:8000}))")
-    return 'setup ok: %d keywords, client=%s, brands=%s, AI Overview check=%s, window=%s, device geo=%s' % (
-        len(st['keywords']), client, st['brands'], 'ON' if st['aio'] else 'off', vis, geo.get('result', {}).get('value'))
+    return 'setup ok: %d keywords, client=%s, brands=%s, AI Overview check=%s, vpn=%s, window=%s/%s, device geo=%s\n%s' % (
+        len(st['keywords']), client, st['brands'], 'ON' if st['aio'] else 'off', vpn, window, vis, geo.get('result', {}).get('value'), _ip_line(st))
 
 
 def rc_new_window():
     """After a CAPTCHA + VPN reconnect: open a fresh private window, keep progress."""
     st = _load()
     _close_window(st)
-    st['ctx'], st['tid'] = _open_window(st['hl'], st['gl'])
+    st['ctx'], st['tid'] = _open_window(st['hl'], st['gl'], private=(st.get('window') != 'normal'))
     st['loc_ok'] = False
     _save(st)
     vis = _attach(st); wait_for_load()
-    return 'new window ok (%s); resume at keyword %d/%d; rotations so far: %d' % (
-        vis, st['next'] + 1, len(st['keywords']), st.get('rotations', 0))
+    old_ip = (st.get('ip') or {}).get('ip')
+    _window_ip(st); _save(st)
+    same = ' (SAME IP as before: the reconnect did not change it)' if old_ip and old_ip == st['ip'].get('ip') and st.get('vpn') != 'none' else ''
+    return 'new window ok (%s); resume at keyword %d/%d; rotations so far: %d; %s%s' % (
+        vis, st['next'] + 1, len(st['keywords']), st.get('rotations', 0), _ip_line(st), same)
 
 
 def rc_run(n=4):
@@ -350,11 +390,14 @@ def rc_run(n=4):
             st['captcha_streak'] = st.get('captcha_streak', 0) + 1
             if st['captcha_streak'] > MAX_ROTATIONS:
                 _save(st)  # keep the window open so the user can solve it in place
-                return '\n'.join(lines + ['CAPTCHA_GIVE_UP on "%s" after %d VPN rotations: window left open; ask the user to solve it there (or pause), then call rc_run again' % (kw, MAX_ROTATIONS)])
+                return '\n'.join(lines + ['CAPTCHA_GIVE_UP on "%s" after %d retries: window left open; ask the user to solve it there (or pause), then call rc_run again' % (kw, MAX_ROTATIONS)])
             _close_window(st)
             st['rotations'] = st.get('rotations', 0) + 1
             _save(st)
-            return '\n'.join(lines + ['CAPTCHA on "%s" (attempt %d/%d): window closed. Wait ~10s, reconnect the VPN to a new US IP, then call rc_new_window() and rc_run again' % (kw, st['captcha_streak'], MAX_ROTATIONS)])
+            todo = {'agent': 'wait ~10s, reconnect the VPN app to a new %s server yourself (computer_use)' % st.get('vpn_country', 'US'),
+                    'user': 'ask the USER to reconnect/switch their VPN to a new %s server and wait for them to confirm' % st.get('vpn_country', 'US'),
+                    }.get(st.get('vpn'), 'no VPN in use: wait ~60s')
+            return '\n'.join(lines + ['CAPTCHA on "%s" (attempt %d/%d): window closed. Next: %s, then call rc_new_window() and rc_run again' % (kw, st['captcha_streak'], MAX_ROTATIONS, todo)])
         st['captcha_streak'] = 0
         st['results'].append(rec); st['next'] += 1; _save(st)
         pos = '#%d (p%d)' % (rec['position'], rec['page']) if rec['position'] else 'not in top %d' % rec['checked']
@@ -428,7 +471,7 @@ def rc_finish(close_window=True):
             aio = 'not listed (%s sources)%s' % (r['aio_sources_total'], '; named in text' if r['aio_text_mention'] == 'yes' else '')
         md.append('| %s | %s | %s | %s | %s |' % (r['keyword'], r['position'] or '— (not in top %s)' % r['checked_depth'],
                                                 r['change_vs_last'] or '', aio, r['ranking_url'] or ''))
-    if close_window and st.get('ctx'):
+    if close_window and (st.get('ctx') or st.get('tid')):
         _close_window(st); _save(st)
     found = sum(1 for r in rows if r['position'])
     return 'REPORT %s\n%d/%d keywords ranking within checked depth\n\n%s' % (path, found, len(rows), '\n'.join(md))
