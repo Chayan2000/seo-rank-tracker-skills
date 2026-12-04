@@ -10,7 +10,24 @@ import csv, datetime, glob, json, os, random, re, time
 _WS = os.environ.get('BH_AGENT_WORKSPACE', '.')
 _STATE = os.path.join(_WS, 'rankcheck_state.json')
 MAX_ROTATIONS = 3
-_REPORT_DIR = os.path.join(os.path.expanduser('~'), 'Documents', 'Rank Reports')
+def _vault():
+    """Obsidian vault from OBSIDIAN_VAULT_PATH (process env, or the Hermes .env file)."""
+    v = os.environ.get('OBSIDIAN_VAULT_PATH', '')
+    if not v:
+        for envf in (os.path.expandvars(r'%LOCALAPPDATA%\hermes\.env'), os.path.expanduser('~/.hermes/.env')):
+            try:
+                for line in open(envf, encoding='utf-8'):
+                    if line.strip().startswith('OBSIDIAN_VAULT_PATH='):
+                        v = line.split('=', 1)[1].strip().strip('"').strip("'")
+            except OSError:
+                pass
+            if v:
+                break
+    return v if v and os.path.isdir(v) else ''
+
+
+# Reports go to <vault>/Rank Reports when an Obsidian vault is configured, else ~/Documents/Rank Reports
+_REPORT_DIR = os.path.join(_vault() or os.path.join(os.path.expanduser('~'), 'Documents'), 'Rank Reports')
 
 _CURSOR_JS = r"""(()=>{if(window.__hc)return;const c=document.createElement('div');
 c.innerHTML='<svg width="30" height="30" viewBox="0 0 24 24"><path d="M3 2l7 19 2.5-7.5L20 11z" fill="#7c3aed" stroke="white" stroke-width="1.5"/></svg>';
@@ -478,4 +495,17 @@ def rc_finish(close_window=True):
     if close_window and (st.get('ctx') or st.get('tid')):
         _close_window(st); _save(st)
     found = sum(1 for r in rows if r['position'])
-    return 'REPORT %s\n%d/%d keywords ranking within checked depth\n\n%s' % (path, found, len(rows), '\n'.join(md))
+    # Markdown note next to the CSV, readable in Obsidian
+    note = path[:-4] + '.md'
+    ip = st.get('ip') or {}
+    head = ['---', 'type: rank-report', 'client: %s' % st['client'], 'date: %s' % datetime.date.today().isoformat(),
+            'location: %s' % (st.get('place') or ''), 'depth_pages: %s' % st['pages'], 'vpn: %s' % st.get('vpn', ''),
+            'ai_overview_check: %s' % bool(st.get('aio')), 'tags: [rank-report, seo]', '---', '',
+            '# Rank report: %s (%s)' % (st['client'], datetime.date.today().isoformat()), '',
+            '- Location: %s (device-location override); window IP %s %s' % (st.get('place') or '', ip.get('city', ''), ip.get('country', '')),
+            '- Depth: %s pages (top ~%s); VPN: %s; AI Overview check: %s' % (st['pages'], st['pages'] * 10, st.get('vpn', ''), 'on' if st.get('aio') else 'off'),
+            '- %d/%d keywords ranking within the checked depth' % (found, len(rows)),
+            '- Data: [[%s]]' % os.path.basename(path), '']
+    with open(note, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(head + md) + '\n')
+    return 'REPORT %s\nNOTE %s\n%d/%d keywords ranking within checked depth\n\n%s' % (path, note, found, len(rows), '\n'.join(md))

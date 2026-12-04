@@ -30,4 +30,4 @@ Ask Hermes something like:
 
 > Run a rank check for example.com using the Keyword tab of the client sheet
 
-Reports are saved to `~/Documents/Rank Reports/<label>_<date>.csv`.
+Reports are saved as a CSV plus a markdown note to `<Obsidian vault>/Rank Reports/` when `OBSIDIAN_VAULT_PATH` is set in the Hermes `.env`, otherwise to `~/Documents/Rank Reports/`.

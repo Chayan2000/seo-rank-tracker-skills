@@ -38,7 +38,7 @@ Locations: Newark NJ `40.7357,-74.1724` · New York NY `40.7128,-74.0060` · Los
 
 ## 2. Ask about depth and VPN (always, before setup)
 
-Ask both in ONE `clarify` form, together with any missing inputs.
+Ask both in ONE `clarify` form, together with any missing inputs. Don't add an AI Overview question; that check runs only when the user's request already asks for it.
 
 **Depth: how many SERP pages to check.** Choices: top 20 (`pages=2`), top 50 (`pages=5`), top 100 (`pages=10`); accept any other number. Tell the user the time cost: ~10 s per page per keyword. For example, 14 keywords at top 100 is about 25-30 min, versus ~8 min at top 20. Google often stops early: one query ended at page 8 with 72 results and an "omitted some entries" note. The report then says `not in top 72 (Google ended at page 8)`; that's Google's limit, not a failed check. The script doesn't click "repeat the search with the omitted results included", so positions reflect what a normal searcher sees.
 
@@ -116,7 +116,7 @@ With the check off, progress lines show `AIO present` / `no AIO`, and the CSV ha
 print(rc_finish())   # writes CSV, returns markdown table + path, closes the private window
 ```
 
-Report saved to `~/Documents/Rank Reports/<label>_<YYYY-MM-DD>.csv` (columns: keyword, position, page, ranking_url, change_vs_last, also_appears, ai_overview, aio_sources_total, aio_position, aio_change_vs_last, aio_listed_as, aio_text_mention, aio_source_list, location, checked_depth, serp_end, checked_at). Show the markdown table and deliver the CSV with `MEDIA:<path>`.
+Report saved to `<vault>/Rank Reports/<label>_<YYYY-MM-DD>.csv` plus a `.md` note with the same table, where `<vault>` is `OBSIDIAN_VAULT_PATH` (process env or the Hermes `.env`); without a vault it falls back to `~/Documents/Rank Reports` (columns: keyword, position, page, ranking_url, change_vs_last, also_appears, ai_overview, aio_sources_total, aio_position, aio_change_vs_last, aio_listed_as, aio_text_mention, aio_source_list, location, checked_depth, serp_end, checked_at). Show the markdown table and deliver the CSV with `MEDIA:<path>`. If a vault is configured, also update the client's note there (latest results, notable changes) and the findings note with any new lessons.
 
 If Hermes turned the VPN on (`vpn='agent'`), disconnect it (computer_use: Surfshark -> **Disconnect**, verify ipinfo shows the home country) unless the user wants it kept on. If the user turned it on, leave it alone.
 
@@ -127,6 +127,7 @@ If Hermes turned the VPN on (`vpn='agent'`), disconnect it (computer_use: Surfsh
 - Position counts organic results only (ads, local pack, PAA, AI Overview excluded). `also_appears` lists other links to the client domain on the page (e.g. local-pack Website button).
 - Don't edit the client's Google Sheet unless asked; offer to paste the results in.
 - Don't repeat passwords seen in client sheets.
+- After changing the skill, give the user a short plain-language report: what changed, what was tested (with real numbers), and what's left. Mention side effects on their machine (VPN state, Google flags on their normal Chrome).
 
 ## Pitfalls
 
@@ -147,14 +148,14 @@ This skill and `live-browser-control` are mirrored in the user's **public** repo
 1. Copy both skill folders into the clone (delete the old folder first, then `cp -r` it in, so you don't end up with nested folders), and remove `__pycache__`.
 2. Before committing, grep the clone for client names and domains, sheet IDs, emails and passwords. Examples must stay generic (`example-law.com`, "Example Law LLC", `<competitor-domain>`) because the repo is public. Write examples in the local skill the same way, so syncing never reintroduces client data.
 3. Commit and push **without** `-q ... | tail`, which hides a push that didn't happen. Then confirm the push landed: `git rev-parse HEAD` must equal `gh api repos/<owner>/<repo>/commits/main --jq .sha`. Compare SHAs, not commit messages.
-4. If the repo ever needs to go public (or have client data purged), scrub the files first, then replace the history with one orphan commit (`git checkout --orphan fresh`, commit, `git branch -D main`, `git branch -m main`, `git push -f origin main`). Old commits still carry the client data. Do this before `gh repo edit --visibility public --accept-visibility-change-consequences`, then verify with a logged-out `curl` (HTTP 200).
-5. After a repo rename (`gh repo rename`), update `git remote set-url`, the README title, the local clone folder name, and the memory entry that records the repo.
-
-- Give the user a short plain-language report after changes: what changed, what was tested, and what's left. Mention side effects on their machine (VPN state, flagged searches in their normal Chrome).
+4. Also update the repo README when a change affects what users need or are asked (requirements, pre-run questions, report columns).
+5. Making the repo public, purging client data from history, or renaming it: follow the repo-management reference in the `github` skill (scrub -> orphan-commit squash -> visibility flip -> logged-out check; rename -> remote URL, README title, clone folder, memory entry).
 
 ## Maintaining the script
 
 - Edit `scripts/rank_check.py` with a plain Python read/replace/write, not `skill_manage` patch. The embedded JS regexes and `\n` escapes trigger the patch tool's escape-drift refusal.
 - After every edit, `ast.parse` the file and list its top-level `def`s. Slicing out one function can silently delete its neighbor (for example `rc_setup`), which only surfaces as a NameError at run time.
 - When a report mode drops CSV columns, keep `csv.DictWriter(..., extrasaction='ignore')`; row dicts always carry every key, and the default `raise` aborts the report.
-- Test the CAPTCHA paths without Google by temporarily replacing `_check` with `lambda st, kw: {'captcha': True}`, then restoring it. Delete `TEST_*` reports afterwards so they don't become the baseline for `change_vs_last`.
+- Test the CAPTCHA paths without Google by temporarily replacing `_check` with `lambda st, kw: {'captcha': True}`, then restoring it.
+- Test report formatting without Google: `_load()` the state, set `label='TEST_SIM'`, `ctx=tid=None`, write hand-made `results` dicts (include edge fields like `serp_end`, `position=None`), `_save`, then `rc_finish(close_window=False)` and read the CSV back. Use empty `url` values in fake records; the browser tool can refuse a cell containing a URL it can't vet.
+- Delete `TEST_*` reports after any test so they don't become the baseline for `change_vs_last`.
