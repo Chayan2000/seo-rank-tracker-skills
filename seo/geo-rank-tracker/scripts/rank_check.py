@@ -408,15 +408,11 @@ def rc_run(n=4):
         if rec['captcha']:
             st['captcha_streak'] = st.get('captcha_streak', 0) + 1
             if st['captcha_streak'] > MAX_ROTATIONS:
-                _save(st)  # keep the window open so the user can solve it in place
-                return '\n'.join(lines + ['CAPTCHA_GIVE_UP on "%s" after %d retries: window left open; ask the user to solve it there (or pause), then call rc_run again' % (kw, MAX_ROTATIONS)])
-            _close_window(st)
-            st['rotations'] = st.get('rotations', 0) + 1
+                _save(st)
+                return '\n'.join(lines + ['CAPTCHA_GIVE_UP on "%s" after %d retries: window LEFT OPEN. Please solve the CAPTCHA in the visible Chrome window, then call rc_run again.' % (kw, MAX_ROTATIONS)])
+            # CAPTCHA hit but under max retries - LEAVE WINDOW OPEN for user to solve
             _save(st)
-            todo = {'agent': 'wait ~10s, reconnect the VPN app to a new %s server yourself (computer_use)' % st.get('vpn_country', 'US'),
-                    'user': 'ask the USER to reconnect/switch their VPN to a new %s server and wait for them to confirm' % st.get('vpn_country', 'US'),
-                    }.get(st.get('vpn'), 'no VPN in use: wait ~60s')
-            return '\n'.join(lines + ['CAPTCHA on "%s" (attempt %d/%d): window closed. Next: %s, then call rc_new_window() and rc_run again' % (kw, st['captcha_streak'], MAX_ROTATIONS, todo)])
+            return '\n'.join(lines + ['CAPTCHA on "%s" (attempt %d/%d): window LEFT OPEN. Please solve the CAPTCHA in the visible Chrome window, then call rc_run again.' % (kw, st['captcha_streak'], MAX_ROTATIONS)])
         st['captcha_streak'] = 0
         st['results'].append(rec); st['next'] += 1; _save(st)
         pos = '#%d (p%d)' % (rec['position'], rec['page']) if rec['position'] else 'not in top %d%s' % (
