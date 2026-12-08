@@ -50,7 +50,7 @@ Deep checks mean many more Google requests, so CAPTCHAs are more likely: a 10-pa
 - **I'll turn it on myself** (desktop app or browser extension): wait for the user to say it's on, then pass `vpn='user'`.
 - **Hermes turns it on**: only for a desktop VPN app; steps below. Pass `vpn='agent'`.
 
-For a VPN, also confirm the country (default US; pass `vpn_country='US'`).
+For a VPN, confirm the required exit country and pass it explicitly as `vpn_country`. Do not assume the United States or substitute another country for the user's requested exit.
 
 **Browser VPN extensions:** the default private window is a fresh incognito-style context, and extensions don't run there. `rc_setup` checks the public IP *from inside the search window* and returns `VPN_NOT_ACTIVE` if the country is wrong. If that happens with an extension, ask the user to enable **Allow in Incognito** for it (`chrome://extensions` -> Details) and re-run `rc_setup` (untested whether that covers this window). The fallback, `window='normal'`, opens the search window in the user's normal profile, where the extension runs. In testing, the normal profile got Google CAPTCHAs on every search while the private window from the same IP didn't, and the flag then follows the user's own Google searches for hours. Use it only as a last resort, warn the user first, and never run test searches in it.
 
@@ -58,8 +58,7 @@ For a VPN, also confirm the country (default US; pass `vpn_country='US'`).
 
 1. `curl -s https://ipinfo.io/json`: if already in the right country, skip.
 2. Launch: `powershell.exe -NoProfile -Command "Start-Process -FilePath 'C:\Program Files\Surfshark\Surfshark.exe'"`, wait ~8s.
-3. `computer_use capture app=Surfshark mode=som` -> click the **United States** button under Recent locations (or search box -> "United States"). A "switch location?" dialog may appear -> click **Continue**.
-4. Re-check ipinfo until it shows the right country. Tell the user the whole PC now routes via the VPN.
+Select a server in the user's explicitly required exit country; never choose the United States or any other country as a generic default. Verify the search-window/public IP resolves to that required country before continuing. Tell the user the whole PC now routes via the VPN.
 
 Other desktop VPN apps work the same way with computer_use (capture, find the connect/location control), but only Surfshark has been tested.
 
