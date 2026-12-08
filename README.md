@@ -22,6 +22,7 @@ cp -r seo web ~/.hermes/skills/
 
 - Hermes Agent with the browser (`browser_exec`) tool
 - Chrome 144 or later, with **Allow remote debugging for this browser instance** turned on at `chrome://inspect/#remote-debugging`
+- A verified CDP attachment to the user's live Chrome in the named `mychrome` session. The default `browser_exec` browser is separate and does not satisfy the visible-browser requirement. The rank tracker must stop as `BLOCKED — NOT CHECKED` if live Chrome or the visible cursor cannot be verified; it must not silently substitute search APIs or headless browsing.
 - Optional: a VPN. Hermes can turn on a desktop VPN app itself with the `computer_use` tool (tested with Surfshark on Windows), or you can turn on any VPN yourself. Browser VPN extensions must be allowed in Incognito, because searches run in a private window
 
 ## Usage

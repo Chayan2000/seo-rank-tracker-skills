@@ -14,7 +14,9 @@ metadata:
 
 Checks where a client's domain ranks on Google for a keyword list, searching **one keyword at a time in a visible Chrome window** with a purple cursor, from a chosen location (device location override, optionally plus a VPN). Produces a CSV report with change vs. the previous run.
 
-Load `live-browser-control` too; this skill assumes browser_exec is attached to the user's live Chrome (session `mychrome`).
+Load `live-browser-control` too. The default `browser_exec` session is a separate browser and does NOT meet this skill's requirement. Use session `mychrome` only after verifying it is attached to the user's live Chrome via CDP.
+
+**Hard requirement — no silent fallback:** never use `web_search`, `web_extract`, a search API, HTTP/fetch requests, or a separate default/headless browser to obtain or report ranks. These are not visible human-style checks. Before the first query, verify the session's `navigator.userAgent` is not `HeadlessChrome`, `Target.getTargets` contains the intended live Chrome search window, and the visible purple cursor overlay is present. If any check fails or the live-browser skill/script is unavailable, stop and report `BLOCKED — NOT CHECKED`, naming the missing prerequisite. Do not return API-derived positions as though they came from the visible workflow. This applies to retries and resumed runs too.
 
 ## When to Use
 
@@ -64,7 +66,7 @@ Other desktop VPN apps work the same way with computer_use (capture, find the co
 
 ## 3. Set up the private search window
 
-In browser_exec (session `mychrome`, timeout_s 300):
+In browser_exec (session `mychrome`, timeout_s 300), after following the live-browser-control attachment procedure and verifying the live target/cursor:
 
 ```python
 import os; exec(open(os.path.expandvars(r'%LOCALAPPDATA%\hermes\skills\seo\geo-rank-tracker\scripts\rank_check.py'), encoding='utf-8').read(), globals())
