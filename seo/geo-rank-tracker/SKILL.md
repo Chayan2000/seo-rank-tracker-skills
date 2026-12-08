@@ -28,7 +28,7 @@ Load `live-browser-control` too; this skill assumes browser_exec is attached to 
 |---|---|
 | Keywords | Pasted list, or a sheet tab (read via the gviz CSV endpoint, see the `live-browser-control` skill's google-docs reference) |
 | Client domain | Sheet "Index" tab, or ask. Bare domain, e.g. `example-law.com` |
-| Location | Derive from keywords (e.g. "New Jersey" -> Newark NJ). Coordinates table below |
+| Location | Derive from keywords (e.g. "New Jersey" -> Newark NJ). Coordinates table below. Set Google's country parameter `gl` explicitly for the target country (`gb` for the UK); it is separate from city geolocation and the script default is `us`. |
 | Depth | **Always ask** (step 2): pages to check -> `pages=`. Top 20 = 2, top 50 = 5, top 100 = 10 |
 | VPN | Always ask first (step 2). Never assume one |
 | AI Overview check | Off. Pass `aio=True` only when the user asks for AI Overview mentions/citations in this request |
