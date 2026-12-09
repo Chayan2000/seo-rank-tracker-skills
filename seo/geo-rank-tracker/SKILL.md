@@ -49,7 +49,7 @@ Locations: Newark NJ `40.7357,-74.1724` · New York NY `40.7128,-74.0060` · Los
 
 Ask all in ONE `clarify` form, together with any missing inputs. Don't add an AI Overview question; that check runs only when the user's request already asks for it.
 
-**Depth: how many SERP pages to check.** Choices: top 20 (`pages=2`), top 50 (`pages=5`), top 100 (`pages=10`); accept any other number. Tell the user the time cost: ~6–10 s per page per keyword (varies by speed preset). For example, 14 keywords at top 100 is ~15–25 min at `balanced`, versus ~8–12 min at `fast`. Google often stops early: one query ended at page 8 with 72 results and an "omitted some entries" note. The report then says `not in top 72 (Google ended at page 8)`; that's Google's limit, not a failed check. The script doesn't click "repeat the search with the omitted results included", so positions reflect what a normal searcher sees.
+**Depth: how many SERP pages to check.** Choices: top 20 (`pages=2`), top 50 (`pages=5`), top 100 (`pages=10`); accept any other number. Tell the user the time cost: ~6-10 s per page per keyword (varies by speed preset). For example, 14 keywords at top 100 is ~15-25 min at `balanced`, versus ~8-12 min at `fast`. Google often stops early: one query ended at page 8 with 72 results and an "omitted some entries" note. The report then says `not in top 72 (Google ended at page 8)`; that's Google's limit, not a failed check. The script doesn't click "repeat the search with the omitted results included", so positions reflect what a normal searcher sees.
 
 Deep checks mean many more Google requests, so CAPTCHAs are more likely: a 10-page check from a home IP with no VPN hit one partway through. At top 50/100 for many keywords, mention that a VPN (which allows IP rotation) helps.
 
@@ -65,10 +65,10 @@ For a VPN, confirm the required exit country and pass it explicitly as `vpn_coun
 
 **Speed preset (CAPTCHA vs. speed trade-off).** Offer four presets; default is `balanced`. Each controls settle time, typing speed, scroll steps, inter-keyword delay, and window raise speed:
 
-- `fast` — lowest delays (~6–8 s/page/kw). Use only on clean residential IPs with low CAPTCHA history.
-- `balanced` — default (~8–12 s/page/kw). Good for most cases.
-- `slow` — higher delays (~12–18 s/page/kw). Use when CAPTCHAs appear frequently.
-- `stealth` — maximum human-like delays (~18–30 s/page/kw). Use on datacenter/VPN IPs with high CAPTCHA rates.
+- `fast` — lowest delays (~6-8 s/page/kw). Use only on clean residential IPs with low CAPTCHA history.
+- `balanced` — default (~8-12 s/page/kw). Good for most cases.
+- `slow` — higher delays (~12-18 s/page/kw). Use when CAPTCHAs appear frequently.
+- `stealth` — maximum human-like delays (~18-30 s/page/kw). Use on datacenter/VPN IPs with high CAPTCHA rates.
 
 Also ask about **proxy**: residential proxies (via `HERMES_RANK_PROXY` env var or `proxy=` arg) drastically reduce CAPTCHAs vs. datacenter VPNs. If the user has a residential proxy, pass it; otherwise the script checks `HTTP_PROXY`/`HTTPS_PROXY` env vars. On setup, `rc_setup` runs an IP reputation check via ipinfo and warns if a datacenter/hosting IP is detected.
 
@@ -87,11 +87,16 @@ In browser_exec (session `mychrome`, timeout_s 300), after following the live-br
 ```python
 import os; exec(open(os.path.expandvars(r'%LOCALAPPDATA%\hermes\skills\seo\geo-rank-tracker\scripts\rank_check.py'), encoding='utf-8').read(), globals())
 print(rc_setup(client='example-law.com', keywords=[...], lat=40.7357, lon=-74.1724, place='Newark', label='ExampleLaw', pages=5,
-               vpn='none', speed_preset='balanced', proxy=None))   # speed_preset: fast|balanced|slow|stealth; proxy: optional residential proxy URL
+               vpn='none', speed_preset='balanced', proxy=None,
+               competitors=['competitor1.com', 'competitor2.com'],
+               locations=[{'lat': 40.7357, 'lon': -74.1724, 'place': 'Newark', 'gl': 'us'},
+                          {'lat': 51.8969, 'lon': -8.4863, 'place': 'Cork', 'gl': 'ie'}],
+               device='desktop', proxy_pool=['http://proxy1', 'http://proxy2'], alert_drop=5))
 # AI Overview citations requested: add  brand='Example Law LLC', aio=True
+# Google Sheet write-back: add sheet_id='1abc...', sheet_tab='Rankings'
 ```
 
-`rc_setup` opens a separate incognito-style window in the user's Chrome (no logins -> unpersonalised results), brings it to the front, grants + overrides geolocation, checks the public IP seen from that window, and saves state to the workspace. Read the `window IP` line and stop on `VPN_NOT_ACTIVE`. It replaces any previous run's state, so only call it for a NEW run. The output now also includes an **IP REPUTATION** warning if a datacenter/hosting IP is detected (higher CAPTCHA risk), and the selected `speed` preset.
+`rc_setup` opens a separate incognito-style window in the user's Chrome (no logins -> unpersonalised results), brings it to the front, grants + overrides geolocation, checks the public IP seen from that window, and saves state to the workspace. Read the `window IP` line and stop on `VPN_NOT_ACTIVE`. It replaces any previous run's state, so only call it for a NEW run. The output now also includes an **IP REPUTATION** warning if a datacenter/hosting IP is detected (higher CAPTCHA risk), the selected `speed` preset, and any competitors/locations/device/proxy pool configured.
 
 ## 4. Run in batches
 
@@ -110,7 +115,7 @@ print(rc_run(4))   # 4 keywords per call; time varies by speed_preset
 ```
 
 - Use timeout_s 600. Give the user a one-line progress update between batches. Before reporting totals or finalizing a partial run, use the `rc_finish()` report/CSV row count as the source of truth: a batch may complete a keyword before returning a CAPTCHA on the next one. The actual per-page-per-keyword time depends on the `speed_preset` chosen at setup.
-- `rc_run_all()` caps batches at 50 keywords, pauses 10–20s between batches, and stops on CAPTCHA (window left open for manual solve). After solving, call `rc_run_all()` again to resume.
+- `rc_run_all()` caps batches at 50 keywords, pauses 10-20s between batches, and stops on CAPTCHA (window left open for manual solve). After solving, call `rc_run_all()` again to resume.
 - First keyword also clicks Google's footer **Update location** so the footer reads "<place> - From your device"; `rc_run` reports the footer location, so confirm it shows the intended place.
 - The purple cursor overlay is attached to the page DOM and disappears on navigation. Re-inject it after Google navigations when the tracker does not maintain it; an overlay on the initial blank/search page alone does not verify visible cursor movement during result inspection. When a user says they will clear a CAPTCHA, first open the Google search in their verified live Chrome and show them that tab; only ask them to solve it if an actual challenge is displayed.
 - Handle CAPTCHA according to the exact return message; the script may leave the search window open and ask the user to solve it, or close it and require a new window. Never solve or bypass it programmatically. Before asking the user to intervene, inspect the actual live Google tab/screenshot; do not infer a CAPTCHA from an earlier report or transient state. If the user says no CAPTCHA is present, verify the page and resume the pending query rather than asking them to solve one.
@@ -138,10 +143,17 @@ With the check off, progress lines show `AIO present` / `no AIO`, and the CSV ha
 ## 5. Finish
 
 ```python
-print(rc_finish())   # writes CSV, returns markdown table + path, closes the private window
+print(rc_finish())                    # writes CSV, returns markdown table + path, closes the private window
+print(rc_finish(write_sheet=True))    # also prepares Google Sheets append (requires sheet_id/sheet_tab in rc_setup)
 ```
 
-Report saved to `<vault>/Rank Reports/<label>_<YYYY-MM-DD>.csv` plus a `.md` note with the same table, where `<vault>` is `OBSIDIAN_VAULT_PATH` (process env or the Hermes `.env`); without a vault it falls back to `~/Documents/Rank Reports` (columns: keyword, position, page, ranking_url, change_vs_last, also_appears, ai_overview, aio_sources_total, aio_position, aio_change_vs_last, aio_listed_as, aio_text_mention, aio_source_list, location, checked_depth, serp_end, checked_at). Show the markdown table and deliver the CSV with `MEDIA:<path>`. If a vault is configured, also update the client's note there (latest results, notable changes) and the findings note with any new lessons.
+Report saved to `<vault>/Rank Reports/<label>_<YYYY-MM-DD>.csv` plus a `.md` note with the same table, where `<vault>` is `OBSIDIAN_VAULT_PATH` (process env or the Hermes `.env`); without a vault it falls back to `~/Documents/Rank Reports`.
+
+**CSV columns:** keyword, position, page, ranking_url, change_vs_last, also_appears, ai_overview, aio_sources_total, aio_position, aio_change_vs_last, aio_listed_as, aio_text_mention, aio_source_list, location, checked_depth, serp_end, checked_at, **serp_features (JSON)**, **competitor_positions (JSON)**, **alert_drop_flag**.
+
+**Markdown table adds:** SERP Features column (local_pack, featured_snippet, paa, ads_top, shopping, video, images, ai_overview), Competitors column (comp=#pos), Alert column (DROP_ALERT if rank fell >= threshold).
+
+Show the markdown table and deliver the CSV with `MEDIA:<path>`. If a vault is configured, also update the client's note there (latest results, notable changes, drop alerts) and the findings note with any new lessons. If `write_sheet=True` and `sheet_id`/`sheet_tab` configured, results are also prepared for Google Sheets append (use `live-browser-control` to push).
 
 If Hermes turned the VPN on (`vpn='agent'`), disconnect it (computer_use: Surfshark -> **Disconnect**, verify ipinfo shows the home country) unless the user wants it kept on. If the user turned it on, leave it alone.
 

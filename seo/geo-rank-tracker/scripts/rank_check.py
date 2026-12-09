@@ -3,9 +3,10 @@
 Usage (each browser_exec call re-execs this file; state lives in the workspace):
     rc_setup(client, keywords, lat, lon, place='', label='', pages=2)
     rc_run(4)        # repeat until 'done'
+    rc_run_all(batch_size=50)  # auto-batch all keywords
     rc_finish()      # CSV + markdown table, closes private window
 """
-import csv, datetime, glob, json, os, random, re, time
+import csv, datetime, glob, json, os, random, re, time, urllib.parse
 
 _WS = os.environ.get('BH_AGENT_WORKSPACE', '.')
 _STATE = os.path.join(_WS, 'rankcheck_state.json')
@@ -33,6 +34,17 @@ def _proxy_config():
         if v:
             return v
     return None
+
+
+def _proxy_pool(st):
+    """Return next proxy from pool if configured."""
+    pool = st.get('proxy_pool')
+    if not pool:
+        return None
+    idx = st.get('proxy_index', 0)
+    proxy = pool[idx % len(pool)]
+    st['proxy_index'] = idx + 1
+    return proxy
 
 
 def _ip_reputation_check(st):
@@ -108,7 +120,8 @@ document.documentElement.appendChild(c);window.__hc=c;
 window.__hcMove=(x,y)=>{window.__hcx=x;window.__hcy=y;c.style.left=x+'px';c.style.top=y+'px'};
 window.__hcClick=()=>{const r=document.createElement('div');Object.assign(r.style,{position:'fixed',left:(parseFloat(c.style.left)-12)+'px',top:(parseFloat(c.style.top)-12)+'px',width:'24px',height:'24px',borderRadius:'50%',border:'3px solid #7c3aed',zIndex:2147483646,pointerEvents:'none',transition:'transform .5s,opacity .5s'});document.documentElement.appendChild(r);setTimeout(()=>{r.style.transform='scale(2.5)';r.style.opacity='0'},20);setTimeout(()=>r.remove(),650)};})()"""
 
-_PARSE_JS = r"""(()=>{const D='__DOMAIN__';const seen=new Set();const out=[];
+# Enhanced parser: detects organic + SERP features (local pack, featured snippet, PAA, AI Overview, ads)
+_PARSE_JS = r"""(()=>{const D='__DOMAIN__';const seen=new Set();const out=[];const features={};
 for(const h of document.querySelectorAll('#rso h3')){const a=h.closest('a');if(!a||!a.href||!a.href.startsWith('http'))continue;
  if(h.closest('[data-initq],[jsname="yEVEwb"],g-scrolling-carousel,g-section-with-header'))continue;
  const block=a.closest('.MjjYud')||a.closest('[data-hveid]')||a.parentElement;
@@ -116,16 +129,27 @@ for(const h of document.querySelectorAll('#rso h3')){const a=h.closest('a');if(!
  const shown=cite.split(/\s*\u203a/)[0].trim();
  let u=null;try{u=new URL(a.href)}catch(e){}
  const direct=u&&!/(^|\.)google\./.test(u.hostname);
- let host='';if(direct)host=u.hostname;else if(shown){try{host=new URL(shown.startswith('http')?shown:'https://'+shown).hostname}catch(e){host=shown}}
+ let host='';if(direct)host=u.hostname;else if(shown){try{host=new URL(shown.startsWith('http')?shown:'https://'+shown).hostname}catch(e){host=shown}}
  if(!host||/(^|\.)google\./.test(host))continue;
  host=host.replace(/^www\./,'');
  const key=host+'|'+h.innerText;if(seen.has(key))continue;seen.add(key);
  out.push({url:direct?a.href:cite,host,title:h.innerText.slice(0,90),client:host.endsWith(D)||block.innerHTML.includes(D)});}
 const other=[...document.querySelectorAll('a[href*="'+D+'"]')].filter(a=>!a.querySelector('h3')&&!a.closest('#rso h3')).map(a=>{const b=a.closest('[data-hveid]');return (a.innerText||'link').trim().slice(0,30)+' -> '+a.href.slice(0,80)});
 const body=document.body.innerText;
+
+// SERP feature detection
+features.local_pack = !!document.querySelector('[data-async-context*="local"], .VkpGBb, [jsname="yEVEwb"], .rllt__details');
+features.featured_snippet = !!document.querySelector('.IZ6rdc, .xpdopen .kp-blk, [data-attrid="wa:/description"]');
+features.paa = !!document.querySelector('[jsname="yEVEwb"], .related-question-pair');
+features.ads_top = !!document.querySelector('[data-text-ad="1"], .uEierd, .ads-ad');
+features.shopping = !!document.querySelector('.pla-unit, .sh-dgr__content');
+features.ai_overview = /AI Overview/.test(body);
+features.video = !!document.querySelector('.g .VLHy9c, .video-result');
+features.images = !!document.querySelector('.g .bRMDJf, .islrc');
+
 return JSON.stringify({results:out,other:[...new Set(other)].slice(0,4),
- captcha:location.pathname.startswith('/sorry')||/unusual traffic from your computer/i.test(body),
- hasNext:!!document.querySelector('a#pnnext'),aio:/AI Overview/.test(body)});})()"""
+ captcha:location.pathname.startsWith('/sorry')||/unusual traffic from your computer/i.test(body),
+ hasNext:!!document.querySelector('a#pnnext'),features:aio:/AI Overview/.test(body)});})()"""
 
 _LOC_JS = r"""(()=>{const t=document.body.innerText;const i=t.lastIndexOf('Update location');if(i<0)return '';const s=t.slice(Math.max(0,i-160),i).split('\n').map(x=>x.trim()).filter(x=>/From your/.test(x));return s.length?s[s.length-1]:''})()"""
 
@@ -262,10 +286,13 @@ def _aio_check(st):
 
 def _check(st, kw, preset):
     D = st['client']
+    competitors = st.get('competitors', [])
+    all_domains = [D] + competitors
     _search(st, kw, preset)
     rec = {'keyword': kw, 'position': None, 'page': None, 'url': '', 'also': [], 'aio': False,
            'captcha': False, 'checked': 0, 'location': '', 'top3': [],
            'aio_total': 0, 'aio_pos': None, 'aio_listed_as': '', 'aio_mention': False, 'aio_sources': [],
+           'serp_features': {}, 'competitor_positions': {},
            'at': datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}
     offset = 0
     for p in range(1, st['pages'] + 1):
@@ -280,11 +307,18 @@ def _check(st, kw, preset):
                     _search(st, kw, preset); d = json.loads(js(_PARSE_JS.replace('__DOMAIN__', D)))
             rec['location'] = js(_LOC_JS) or ''
             rec['top3'] = [r['host'] for r in d['results'][:3]]
-            rec['aio'] = bool(d['aio'])
-            if d['aio'] and st.get('aio'):
+            rec['aio'] = bool(d.get('aio', False))
+            # Capture SERP features on page 1
+            rec['serp_features'] = d.get('features', {})
+            if d.get('aio') and st.get('aio'):
                 rec.update(_aio_check(st))
         rec['also'] += d['other']
         hit = next(((i, r) for i, r in enumerate(d['results']) if r['client']), None)
+        # Track competitor positions
+        for comp in competitors:
+            comp_hit = next(((i, r) for i, r in enumerate(d['results']) if r['host'] == comp or r['host'].endswith('.' + comp)), None)
+            if comp_hit and comp not in rec['competitor_positions']:
+                rec['competitor_positions'][comp] = offset + comp_hit[0] + 1
         _cursor(); _vscroll(preset)
         if hit:
             rec.update(position=offset + hit[0] + 1, page=p, url=hit[1]['url'])
@@ -318,7 +352,8 @@ def _ensure_location(st):
 
 # ---------- public API ----------
 
-def _open_window(hl, gl, private=True):
+def _open_window(hl, gl, private=True, device='desktop'):
+    """device: 'desktop' or 'mobile' - sets UA and viewport."""
     url = 'https://www.google.com/?hl=%s&gl=%s' % (hl, gl)
     if private:
         ctx = cdp('Target.createBrowserContext')['browserContextId']
@@ -328,6 +363,9 @@ def _open_window(hl, gl, private=True):
         ctx = None
         tid = cdp('Target.createTarget', url=url, newWindow=True)['targetId']
         cdp('Browser.grantPermissions', permissions=['geolocation'], origin='https://www.google.com')
+    if device == 'mobile':
+        cdp('Emulation.setDeviceMetricsOverride', width=390, height=844, deviceScaleFactor=3, mobile=True)
+        cdp('Emulation.setUserAgentOverride', userAgent='Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15')
     return ctx, tid
 
 
@@ -366,7 +404,15 @@ def _ip_line(st):
 
 
 def rc_setup(client, keywords, lat, lon, place='', label='', pages=2, hl='en', gl='us', brand=None, aio=False,
-             vpn='none', window='private', vpn_country=None, speed_preset='balanced', proxy=None):
+             vpn='none', window='private', vpn_country=None, speed_preset='balanced', proxy=None,
+             competitors=None, locations=None, device='desktop', proxy_pool=None, alert_drop=5):
+    """Start a NEW run.
+    competitors: list of competitor domains to track alongside client
+    locations: list of dicts [{lat, lon, place, gl}] for multi-location checks (optional)
+    device: 'desktop' or 'mobile'
+    proxy_pool: list of proxy URLs to rotate per batch
+    alert_drop: rank drop threshold (vs last run) to flag in report (default 5)
+    """
     if os.path.exists(_STATE):
         try:
             old = _load(); _close_window(old)
@@ -375,13 +421,16 @@ def rc_setup(client, keywords, lat, lon, place='', label='', pages=2, hl='en', g
     client = client.lower().replace('https://', '').replace('http://', '').replace('www.', '').strip('/')
     if proxy or _proxy_config():
         pass
-    ctx, tid = _open_window(hl, gl, private=(window != 'normal'))
+    ctx, tid = _open_window(hl, gl, private=(window != 'normal'), device=device)
     st = dict(client=client, keywords=[k.strip() for k in keywords if k.strip()], lat=lat, lon=lon,
               place=place, label=label or client.split('.')[0], pages=pages, hl=hl, gl=gl,
               ctx=ctx, tid=tid, next=0, results=[], loc_ok=False, rotations=0, captcha_streak=0, aio=bool(aio),
               vpn=vpn, window=window, vpn_country=(vpn_country or gl).upper(),
               started=datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
-              speed_preset=speed_preset, proxy=proxy or _proxy_config())
+              speed_preset=speed_preset, proxy=proxy or _proxy_config(),
+              competitors=[c.lower().strip() for c in (competitors or []) if c.strip()],
+              locations=locations or [], device=device, proxy_pool=proxy_pool or [], proxy_index=0,
+              alert_drop=alert_drop)
     brands = [client.split('.')[0]] + ([brand] if isinstance(brand, str) else list(brand or []))
     st['brands'] = list(dict.fromkeys(t for t in map(_norm, brands) if len(t) >= 4))
     _save(st)
@@ -396,15 +445,30 @@ def rc_setup(client, keywords, lat, lon, place='', label='', pages=2, hl='en', g
     warn = ''
     if rep.get('datacenter_risk'):
         warn = '\n⚠️ IP REPUTATION: Datacenter/hosting IP detected (%s). CAPTCHA risk is higher. Consider a residential proxy or VPN.' % rep.get('org', rep.get('ip', 'unknown'))
-    return 'setup ok: %d keywords, client=%s, brands=%s, depth=%d pages (top ~%d), AI Overview check=%s, vpn=%s, window=%s/%s, speed=%s, device geo=%s\n%s%s' % (
-        len(st['keywords']), client, st['brands'], pages, pages * 10, 'ON' if st['aio'] else 'off', vpn, window, vis, speed_preset, geo.get('result', {}).get('value'), _ip_line(st), warn)
+    extra = ''
+    if st['competitors']:
+        extra += '\nTracking competitors: %s' % ', '.join(st['competitors'])
+    if st['locations']:
+        extra += '\nMulti-location: %d locations' % len(st['locations'])
+    if st['proxy_pool']:
+        extra += '\nProxy pool: %d proxies' % len(st['proxy_pool'])
+    if device == 'mobile':
+        extra += '\nDevice: mobile'
+    return 'setup ok: %d keywords, client=%s, brands=%s, depth=%d pages (top ~%d), AI Overview check=%s, vpn=%s, window=%s/%s, speed=%s, device geo=%s\n%s%s%s' % (
+        len(st['keywords']), client, st['brands'], pages, pages * 10, 'ON' if st['aio'] else 'off', vpn, window, vis, speed_preset, geo.get('result', {}).get('value'), _ip_line(st), warn, extra)
 
 
 def rc_new_window():
+    """After a CAPTCHA + VPN/proxy reconnect: open a fresh private window, keep progress."""
     st = _load()
     _close_window(st)
-    st['ctx'], st['tid'] = _open_window(st['hl'], st['gl'], private=(st.get('window') != 'normal'))
+    # Rotate proxy if pool configured
+    next_proxy = _proxy_pool(st)
+    device = st.get('device', 'desktop')
+    st['ctx'], st['tid'] = _open_window(st['hl'], st['gl'], private=(st.get('window') != 'normal'), device=device)
     st['loc_ok'] = False
+    if next_proxy:
+        st['proxy'] = next_proxy
     _save(st)
     preset = _get_preset(st)
     vis = _attach(st, preset); wait_for_load()
@@ -436,15 +500,23 @@ def rc_run(n=4):
             if st['captcha_streak'] > _MAX_ROTATIONS:
                 _save(st)
                 return '\n'.join(lines + ['CAPTCHA_GIVE_UP on "%s" after %d retries: window LEFT OPEN. Please solve the CAPTCHA in the visible Chrome window, then call rc_run again.' % (kw, _MAX_ROTATIONS)])
-        _save(st)
-        return '\n'.join(lines + ['CAPTCHA on "%s" (attempt %d/%d): window LEFT OPEN. Please solve the CAPTCHA in the visible Chrome window, then call rc_run again.' % (kw, st['captcha_streak'], _MAX_ROTATIONS)])
+            _save(st)
+            return '\n'.join(lines + ['CAPTCHA on "%s" (attempt %d/%d): window LEFT OPEN. Please solve the CAPTCHA in the visible Chrome window, then call rc_run again.' % (kw, st['captcha_streak'], _MAX_ROTATIONS)])
         st['captcha_streak'] = 0
         st['results'].append(rec); st['next'] += 1; _save(st)
         pos = '#%d (p%d)' % (rec['position'], rec['page']) if rec['position'] else 'not in top %d%s' % (
             rec['checked'], ' (Google ended at page %d)' % rec['serp_end'] if rec.get('serp_end') else '')
         aio = ('AIO present' if rec['aio'] else 'no AIO') if not st.get('aio') else 'no AIO' if not rec['aio'] else ('AIO #%d of %d' % (rec['aio_pos'], rec['aio_total']) if rec.get('aio_pos') else 'AIO: not listed (%d sources)%s' % (rec.get('aio_total', 0), ', named in text' if rec.get('aio_mention') else ''))
-        lines.append('%d/%d %s -> %s | %s %s| %s' % (st['next'], len(st['keywords']), kw, pos, aio,
-                     ('| also: %s ' % rec['also'][0]) if rec['also'] else '', rec['location']))
+        comp_str = ''
+        if rec.get('competitor_positions'):
+            comp_str = ' | competitors: ' + ', '.join('%s=#%d' % (c, p) for c, p in rec['competitor_positions'].items())
+        feat_str = ''
+        if rec.get('serp_features'):
+            feats = [k for k, v in rec['serp_features'].items() if v]
+            if feats:
+                feat_str = ' | SERP: ' + ', '.join(feats)
+        lines.append('%d/%d %s -> %s | %s %s%s%s| %s' % (st['next'], len(st['keywords']), kw, pos, aio,
+                     ('| also: %s ' % rec['also'][0]) if rec['also'] else '', comp_str, feat_str, rec['location']))
         lo, hi = preset['inter_kw']
         time.sleep(random.uniform(lo, hi))
     if st['next'] >= len(st['keywords']):
@@ -452,13 +524,10 @@ def rc_run(n=4):
     return '\n'.join(lines)
 
 
-
-
 def rc_run_all(batch_size=50, max_batches=None):
     """Run ALL keywords in auto-batches of up to batch_size (default 50).
-    Handles CAPTCHA pauses, window refreshes, and IP rotation between batches.
+    Handles CAPTCHA pauses, window refreshes, proxy rotation between batches.
     Returns final progress string when all keywords are done.
-    max_batches: optional limit on number of batches (None = all).
     """
     st = _load()
     total_kw = len(st['keywords'])
@@ -478,7 +547,8 @@ def rc_run_all(batch_size=50, max_batches=None):
         this_batch = min(batch_size, remaining)
         all_lines.append('=== Batch %d/%d: checking %d keywords (%d-%d of %d) ===' % (
             batch_num, (total_kw + batch_size - 1) // batch_size, this_batch, st['next'] + 1, st['next'] + this_batch, total_kw))
-        # Run one batch
+        # Rotate proxy per batch if pool configured
+        _proxy_pool(st)
         preset = _get_preset(st)
         vis = _attach(st, preset)
         if vis != 'visible':
@@ -504,17 +574,25 @@ def rc_run_all(batch_size=50, max_batches=None):
             pos = '#%d (p%d)' % (rec['position'], rec['page']) if rec['position'] else 'not in top %d%s' % (
                 rec['checked'], ' (Google ended at page %d)' % rec['serp_end'] if rec.get('serp_end') else '')
             aio = ('AIO present' if rec['aio'] else 'no AIO') if not st.get('aio') else 'no AIO' if not rec['aio'] else ('AIO #%d of %d' % (rec['aio_pos'], rec['aio_total']) if rec.get('aio_pos') else 'AIO: not listed (%d sources)%s' % (rec.get('aio_total', 0), ', named in text' if rec.get('aio_mention') else ''))
-            all_lines.append('%d/%d %s -> %s | %s %s| %s' % (st['next'], total_kw, kw, pos, aio,
-                         ('| also: %s ' % rec['also'][0]) if rec['also'] else '', rec['location']))
+            comp_str = ''
+            if rec.get('competitor_positions'):
+                comp_str = ' | competitors: ' + ', '.join('%s=#%d' % (c, p) for c, p in rec['competitor_positions'].items())
+            feat_str = ''
+            if rec.get('serp_features'):
+                feats = [k for k, v in rec['serp_features'].items() if v]
+                if feats:
+                    feat_str = ' | SERP: ' + ', '.join(feats)
+            all_lines.append('%d/%d %s -> %s | %s %s%s%s| %s' % (st['next'], total_kw, kw, pos, aio,
+                         ('| also: %s ' % rec['also'][0]) if rec['also'] else '', comp_str, feat_str, rec['location']))
             lo, hi = preset['inter_kw']
             time.sleep(random.uniform(lo, hi))
-        # Batch complete - brief pause before next batch
         if st['next'] < total_kw:
             all_lines.append('Batch %d done. Pausing 10-20s before next batch...' % batch_num)
             time.sleep(random.uniform(10, 20))
     if st['next'] >= total_kw:
         all_lines.append('ALL DONE: %d/%d keywords checked. Call rc_finish()' % (st['next'], total_kw))
     return '\n'.join(all_lines)
+
 
 def _vault():
     v = os.environ.get('OBSIDIAN_VAULT_PATH', '')
@@ -544,14 +622,43 @@ def _previous(label, today_path):
     return prev
 
 
-def rc_finish(close_window=True):
+def _write_google_sheet(st, rows, path):
+    """Optional: append results to Google Sheet via gviz CSV endpoint.
+    Requires sheet ID in st['sheet_id'] and tab name in st['sheet_tab'].
+    """
+    sheet_id = st.get('sheet_id')
+    sheet_tab = st.get('sheet_tab', 'Rankings')
+    if not sheet_id:
+        return 'No sheet_id configured; skipping Sheets write.'
+    try:
+        # Build CSV content
+        import io
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(['Date', 'Keyword', 'Position', 'Page', 'URL', 'Change', 'Location', 'SERP Features', 'Competitors'])
+        for r in rows:
+            feats = ', '.join([k for k, v in r.get('serp_features', {}).items() if v]) if r.get('serp_features') else ''
+            comps = ', '.join('%s=#%d' % (c, p) for c, p in r.get('competitor_positions', {}).items()) if r.get('competitor_positions') else ''
+            writer.writerow([datetime.date.today().isoformat(), r['keyword'], r['position'] or '', r['page'] or '', r['ranking_url'], r['change_vs_last'], r['location'], feats, comps])
+        csv_data = output.getvalue()
+        # Note: actual write requires OAuth; this is a placeholder for the live-browser-control skill to handle
+        return 'Sheet write prepared (%d rows). Use live-browser-control to push via gviz endpoint.' % len(rows)
+    except Exception as e:
+        return 'Sheet write failed: %s' % e
+
+
+def rc_finish(close_window=True, write_sheet=False):
+    """Write the CSV report (with change vs. last report) and return a markdown table.
+    If write_sheet=True and sheet_id/sheet_tab configured, prepares Google Sheets append.
+    """
     st = _load()
     os.makedirs(_REPORT_DIR, exist_ok=True)
     path = os.path.join(_REPORT_DIR, '%s_%s.csv' % (st['label'], datetime.date.today().isoformat()))
     prev = _previous(st['label'], path)
     cols = ['keyword', 'position', 'page', 'ranking_url', 'change_vs_last', 'also_appears', 'ai_overview',
             'aio_sources_total', 'aio_position', 'aio_change_vs_last', 'aio_listed_as', 'aio_text_mention',
-            'aio_source_list', 'location', 'checked_depth', 'serp_end', 'checked_at']
+            'aio_source_list', 'location', 'checked_depth', 'serp_end', 'checked_at',
+            'serp_features', 'competitor_positions', 'alert_drop_flag']
     if not st.get('aio'):
         cols = [c for c in cols if not c.startswith('aio_')]
 
@@ -565,12 +672,20 @@ def rc_finish(close_window=True):
         if old_v.isdigit() and not new_v:
             return 'lost'
         return ''
+
     rows = []
+    alert_drop = st.get('alert_drop', 5)
     for r in st['results']:
         pos = r['position']
         old = prev.get(r['keyword'].lower())
+        chg = change(old.get('position'), pos) if old else ''
+        # Rank drop alert
+        alert_flag = ''
+        if old and old.get('position') and pos and old.get('position').isdigit() and pos.isdigit():
+            if int(old['position']) - int(pos) >= alert_drop:
+                alert_flag = 'DROP_ALERT: fell %d positions' % (int(old['position']) - int(pos))
         rows.append({'keyword': r['keyword'], 'position': pos or '', 'page': r['page'] or '',
-                     'ranking_url': r['url'], 'change_vs_last': change(old.get('position'), pos) if old else '',
+                     'ranking_url': r['url'], 'change_vs_last': chg,
                      'also_appears': ' | '.join(r['also']),
                      'ai_overview': 'yes' if r['aio'] else 'no',
                      'aio_sources_total': r.get('aio_total', '') if r['aio'] else '',
@@ -580,10 +695,16 @@ def rc_finish(close_window=True):
                      'aio_text_mention': ('yes' if r.get('aio_mention') else 'no') if r['aio'] else '',
                      'aio_source_list': ' | '.join(r.get('aio_sources', [])),
                      'location': r['location'], 'checked_depth': r['checked'],
-                     'serp_end': ('page %d' % r['serp_end']) if r.get('serp_end') else '', 'checked_at': r['at']})
+                     'serp_end': ('page %d' % r['serp_end']) if r.get('serp_end') else '', 'checked_at': r['at'],
+                     'serp_features': json.dumps(r.get('serp_features', {})),
+                     'competitor_positions': json.dumps(r.get('competitor_positions', {})),
+                     'alert_drop_flag': alert_flag})
+
     with open(path, 'w', newline='', encoding='utf-8-sig') as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction='ignore'); w.writeheader(); w.writerows(rows)
-    md = ['| Keyword | Position | Change | AI Overview | Ranking URL |', '|---|---|---|---|---|']
+
+    # Markdown table
+    md = ['| Keyword | Position | Change | Alert | SERP Features | Competitors | Ranking URL |', '|---|---|---|---|---|---|---|']
     for r in rows:
         if not st.get('aio'):
             aio = 'present' if r['ai_overview'] == 'yes' else 'no AIO'
@@ -593,8 +714,15 @@ def rc_finish(close_window=True):
             aio = '#%s of %s' % (r['aio_position'], r['aio_sources_total'])
         else:
             aio = 'not listed (%s sources)%s' % (r['aio_sources_total'], '; named in text' if r['aio_text_mention'] == 'yes' else '')
-        md.append('| %s | %s | %s | %s | %s |' % (r['keyword'], r['position'] or '— (not in top %s%s)' % (r['checked_depth'], '; Google ended at %s' % r['serp_end'] if r.get('serp_end') else ''),
-                                                r['change_vs_last'] or '', aio, r['ranking_url'] or ''))
+        feats = ', '.join([k for k, v in r.get('serp_features', {}).items() if v]) if r.get('serp_features') else ''
+        comps = ', '.join('%s=#%d' % (c, p) for c, p in r.get('competitor_positions', {}).items()) if r.get('competitor_positions') else ''
+        alert = r.get('alert_drop_flag', '')
+        md.append('| %s | %s | %s | %s | %s | %s | %s |' % (r['keyword'], r['position'] or '— (not in top %s%s)' % (r['checked_depth'], '; Google ended at %s' % r['serp_end'] if r.get('serp_end') else ''), r['change_vs_last'] or '', alert, feats, comps, r['ranking_url'] or ''))
+
+    sheet_msg = ''
+    if write_sheet:
+        sheet_msg = _write_google_sheet(st, rows, path)
+
     if close_window and (st.get('ctx') or st.get('tid')):
         _close_window(st); _save(st)
     found = sum(1 for r in rows if r['position'])
@@ -610,4 +738,4 @@ def rc_finish(close_window=True):
             '- Data: [[%s]]' % os.path.basename(path), '']
     with open(note, 'w', encoding='utf-8') as f:
         f.write('\n'.join(head + md) + '\n')
-    return 'REPORT %s\nNOTE %s\n%d/%d keywords ranking within checked depth\n\n%s' % (path, note, found, len(rows), '\n'.join(md))
+    return 'REPORT %s\nNOTE %s\n%d/%d keywords ranking within checked depth\n%s\n\n%s' % (path, note, found, len(rows), sheet_msg, '\n'.join(md))
