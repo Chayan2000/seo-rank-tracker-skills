@@ -28,7 +28,7 @@ Before collecting inputs, confirm `live-browser-control` and this `geo-rank-trac
 
 - "Check rankings / rank check / where does <client> rank for these keywords".
 - "Resume the rank check" (state is saved; go to step 4).
-- Not for bulk (>50 keywords) or unattended runs: Google shows CAPTCHAs to VPN IPs, and if VPN rotation doesn't clear them, someone has to solve them.
+- Auto-batches large keyword lists: pass any number of keywords; `rc_run_all()` splits into ≤50 batches, handles CAPTCHA pauses, and resumes automatically. Unattended runs still need manual CAPTCHA solves after 3 retries.
 
 ## 1. Gather inputs (ask only for what's missing)
 
@@ -95,7 +95,14 @@ print(rc_setup(client='example-law.com', keywords=[...], lat=40.7357, lon=-74.17
 
 ## 4. Run in batches
 
-Repeat until it reports `done` (each call re-loads the script; state persists):
+**Option A — Auto-run everything (recommended):**
+
+```python
+exec(open(...rank_check.py...).read(), globals())
+print(rc_run_all(batch_size=50))   # auto-splits into ≤50 batches, handles CAPTCHA pauses, resumes automatically
+```
+
+**Option B — Manual batch control:**
 
 ```python
 exec(open(...rank_check.py...).read(), globals())
@@ -103,6 +110,7 @@ print(rc_run(4))   # 4 keywords per call; time varies by speed_preset
 ```
 
 - Use timeout_s 600. Give the user a one-line progress update between batches. Before reporting totals or finalizing a partial run, use the `rc_finish()` report/CSV row count as the source of truth: a batch may complete a keyword before returning a CAPTCHA on the next one. The actual per-page-per-keyword time depends on the `speed_preset` chosen at setup.
+- `rc_run_all()` caps batches at 50 keywords, pauses 10–20s between batches, and stops on CAPTCHA (window left open for manual solve). After solving, call `rc_run_all()` again to resume.
 - First keyword also clicks Google's footer **Update location** so the footer reads "<place> - From your device"; `rc_run` reports the footer location, so confirm it shows the intended place.
 - The purple cursor overlay is attached to the page DOM and disappears on navigation. Re-inject it after Google navigations when the tracker does not maintain it; an overlay on the initial blank/search page alone does not verify visible cursor movement during result inspection. When a user says they will clear a CAPTCHA, first open the Google search in their verified live Chrome and show them that tab; only ask them to solve it if an actual challenge is displayed.
 - Handle CAPTCHA according to the exact return message; the script may leave the search window open and ask the user to solve it, or close it and require a new window. Never solve or bypass it programmatically. Before asking the user to intervene, inspect the actual live Google tab/screenshot; do not infer a CAPTCHA from an earlier report or transient state. If the user says no CAPTCHA is present, verify the page and resume the pending query rather than asking them to solve one.

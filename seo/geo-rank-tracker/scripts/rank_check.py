@@ -452,6 +452,70 @@ def rc_run(n=4):
     return '\n'.join(lines)
 
 
+
+
+def rc_run_all(batch_size=50, max_batches=None):
+    """Run ALL keywords in auto-batches of up to batch_size (default 50).
+    Handles CAPTCHA pauses, window refreshes, and IP rotation between batches.
+    Returns final progress string when all keywords are done.
+    max_batches: optional limit on number of batches (None = all).
+    """
+    st = _load()
+    total_kw = len(st['keywords'])
+    if total_kw == 0:
+        return 'no keywords to check'
+    if batch_size > 50:
+        batch_size = 50
+        print('Note: batch_size capped at 50')
+    batch_num = 0
+    all_lines = []
+    while st['next'] < total_kw:
+        if max_batches is not None and batch_num >= max_batches:
+            all_lines.append('stopped: max_batches=%d reached; %d/%d keywords done' % (max_batches, st['next'], total_kw))
+            break
+        batch_num += 1
+        remaining = total_kw - st['next']
+        this_batch = min(batch_size, remaining)
+        all_lines.append('=== Batch %d/%d: checking %d keywords (%d-%d of %d) ===' % (
+            batch_num, (total_kw + batch_size - 1) // batch_size, this_batch, st['next'] + 1, st['next'] + this_batch, total_kw))
+        # Run one batch
+        preset = _get_preset(st)
+        vis = _attach(st, preset)
+        if vis != 'visible':
+            all_lines.append('HIDDEN: Chrome window not visible; ask user to uncover, then retry')
+            _save(st)
+            return '\n'.join(all_lines)
+        for _ in range(this_batch):
+            if st['next'] >= total_kw:
+                break
+            kw = st['keywords'][st['next']]
+            rec = _check(st, kw, preset)
+            if rec['captcha']:
+                st['captcha_streak'] = st.get('captcha_streak', 0) + 1
+                if st['captcha_streak'] > _MAX_ROTATIONS:
+                    _save(st)
+                    all_lines.append('CAPTCHA_GIVE_UP on "%s" after %d retries: window LEFT OPEN. Solve manually, then call rc_run_all() again.' % (kw, _MAX_ROTATIONS))
+                    return '\n'.join(all_lines)
+                _save(st)
+                all_lines.append('CAPTCHA on "%s" (attempt %d/%d): window LEFT OPEN. Solve manually, then call rc_run_all() again.' % (kw, st['captcha_streak'], _MAX_ROTATIONS))
+                return '\n'.join(all_lines)
+            st['captcha_streak'] = 0
+            st['results'].append(rec); st['next'] += 1; _save(st)
+            pos = '#%d (p%d)' % (rec['position'], rec['page']) if rec['position'] else 'not in top %d%s' % (
+                rec['checked'], ' (Google ended at page %d)' % rec['serp_end'] if rec.get('serp_end') else '')
+            aio = ('AIO present' if rec['aio'] else 'no AIO') if not st.get('aio') else 'no AIO' if not rec['aio'] else ('AIO #%d of %d' % (rec['aio_pos'], rec['aio_total']) if rec.get('aio_pos') else 'AIO: not listed (%d sources)%s' % (rec.get('aio_total', 0), ', named in text' if rec.get('aio_mention') else ''))
+            all_lines.append('%d/%d %s -> %s | %s %s| %s' % (st['next'], total_kw, kw, pos, aio,
+                         ('| also: %s ' % rec['also'][0]) if rec['also'] else '', rec['location']))
+            lo, hi = preset['inter_kw']
+            time.sleep(random.uniform(lo, hi))
+        # Batch complete - brief pause before next batch
+        if st['next'] < total_kw:
+            all_lines.append('Batch %d done. Pausing 10-20s before next batch...' % batch_num)
+            time.sleep(random.uniform(10, 20))
+    if st['next'] >= total_kw:
+        all_lines.append('ALL DONE: %d/%d keywords checked. Call rc_finish()' % (st['next'], total_kw))
+    return '\n'.join(all_lines)
+
 def _vault():
     v = os.environ.get('OBSIDIAN_VAULT_PATH', '')
     if not v:
