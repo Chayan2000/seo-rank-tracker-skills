@@ -102,15 +102,13 @@ def _save(st):
 def _raise_window(tid):
     try:
         wid = cdp('Browser.getWindowForTarget', targetId=tid)['windowId']
-        cdp('Browser.setWindowBounds', windowId=wid, bounds={'windowState': 'minimized'})
-        time.sleep(0.4)
         cdp('Browser.setWindowBounds', windowId=wid, bounds={'windowState': 'normal'})
         time.sleep(0.2)
         cdp('Browser.setWindowBounds', windowId=wid, bounds={'windowState': 'maximized'})
     except Exception as e:
         print('raise window:', e)
     cdp('Target.activateTarget', targetId=tid)
-    time.sleep(0.6)
+    time.sleep(0.4)
 
 
 def _attach(st):
@@ -151,14 +149,14 @@ def _center(sel=None, text=None):
 
 def _vscroll(steps=4):
     w = js('window.innerWidth'); h = js('window.innerHeight')
-    _move(int(min(w * 0.35, 650)), int(h * 0.6), 0.4)
-    for _ in range(steps):
-        js("window.scrollBy({top:%d,behavior:'smooth'})" % random.randint(450, 650))
-        time.sleep(random.uniform(0.6, 1.0))
+    _move(int(min(w * 0.35, 650)), int(h * 0.6), 0.3)
+    for _ in range(3):
+        js("window.scrollBy({top:%d,behavior:'smooth'})" % random.randint(400, 550))
+        time.sleep(random.uniform(0.4, 0.8))
 
 
 def _settle():
-    time.sleep(1.0); wait_for_load(); time.sleep(random.uniform(1.5, 2.5))
+    time.sleep(0.5); wait_for_load(); time.sleep(random.uniform(0.5, 1.5))
 
 
 # ---------- search ----------
@@ -170,7 +168,7 @@ def _search(st, kw):
     _vclick(*c); time.sleep(0.3)
     press_key('a', modifiers=2); press_key('Backspace')
     for ch in kw:
-        type_text(ch); time.sleep(random.uniform(0.03, 0.09))
+        type_text(ch); time.sleep(random.uniform(0.015, 0.05))
     time.sleep(0.4); press_key('Enter'); _settle()
 
 
@@ -420,7 +418,7 @@ def rc_run(n=4):
         aio = ('AIO present' if rec['aio'] else 'no AIO') if not st.get('aio') else 'no AIO' if not rec['aio'] else ('AIO #%d of %d' % (rec['aio_pos'], rec['aio_total']) if rec.get('aio_pos') else 'AIO: not listed (%d sources)%s' % (rec.get('aio_total', 0), ', named in text' if rec.get('aio_mention') else ''))
         lines.append('%d/%d %s -> %s | %s %s| %s' % (st['next'], len(st['keywords']), kw, pos, aio,
                      ('| also: %s ' % rec['also'][0]) if rec['also'] else '', rec['location']))
-        time.sleep(random.uniform(4, 8))
+        time.sleep(random.uniform(2, 4))
     if st['next'] >= len(st['keywords']):
         lines.append('done: all %d keywords checked; call rc_finish()' % len(st['keywords']))
     return '\n'.join(lines)

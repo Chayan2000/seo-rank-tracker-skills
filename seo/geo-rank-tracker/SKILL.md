@@ -12,11 +12,17 @@ metadata:
 
 # Geo Rank Tracker (location-based Google rankings, visible cursor)
 
-Checks where a client's domain ranks on Google for a keyword list, searching **one keyword at a time in a visible Chrome window** with a purple cursor, from a chosen location (device location override, optionally plus a VPN). Produces a CSV report with change vs. the previous run.
+Checks where a client's domain ranks on Google for a keyword list, searching **one keyword at a time in the user's live Chrome window** with a visible purple cursor, from a chosen location (device location override, optionally plus a VPN). Never use search APIs or a separate/headless browser. Produces a CSV report with change vs. the previous run.
 
-Load `live-browser-control` too. The default `browser_exec` session is a separate browser and does NOT meet this skill's requirement. Use session `mychrome` only after verifying it is attached to the user's live Chrome via CDP.
+**Client-specific location:** derive the search country/city from the target market and ask when unclear; never carry a VPN country or location preference over from another client. For UK businesses, use UK search settings (and `gl='gb'`); do not require Ireland unless the user explicitly requests it. If the user pauses or explicitly deprioritizes a rank check, stop rank work and continue with other requested work; do not resume it merely because a browser tab is open or a teammate asks.
+
+Load `live-browser-control` too. The default `browser_exec` session is a separate browser and does NOT meet this skill's requirement. Use session `mychrome` only after verifying it is attached to the user's live Chrome via CDP. If the user enables Chrome remote debugging or shares a screenshot showing it enabled, re-probe the named session's user agent and targets; the Chrome toggle/server status alone does not prove that Hermes is attached. Follow `live-browser-control` to refresh the CDP endpoint/configuration if needed, then verify again before proceeding.
 
 **Hard requirement — no silent fallback:** never use `web_search`, `web_extract`, a search API, HTTP/fetch requests, or a separate default/headless browser to obtain or report ranks. These are not visible human-style checks. Before the first query, verify the session's `navigator.userAgent` is not `HeadlessChrome`, `Target.getTargets` contains the intended live Chrome search window, and the visible purple cursor overlay is present. If any check fails or the live-browser skill/script is unavailable, stop and report `BLOCKED — NOT CHECKED`, naming the missing prerequisite. Do not return API-derived positions as though they came from the visible workflow. This applies to retries and resumed runs too.
+
+## Dependency and profile preflight
+
+Before collecting inputs, confirm `live-browser-control` and this `geo-rank-tracker` skill both load with their full content, including the rank script and references. If either is missing, install the repository's `web/live-browser-control` and `seo/geo-rank-tracker` directories into the **active profile's** skills directory, preserving those category folders (for example, Windows default: `%LOCALAPPDATA%\\hermes\\skills\\web` and `...\\seo`; POSIX default: `~/.hermes/skills/web` and `.../seo`, or use the active `$HERMES_HOME/skills`). Follow the repository README for the source checkout. Do not create stub replacements or copy only `SKILL.md`: the tracker depends on its `scripts/rank_check.py` and browser references. After installing, verify both appear in `skills_list` and reload each with `skill_view` before continuing. If the source files or active profile path are unavailable, report blocked and name the setup needed; don't attempt a rank check.
 
 ## When to Use
 
@@ -44,7 +50,7 @@ Ask both in ONE `clarify` form, together with any missing inputs. Don't add an A
 
 **Depth: how many SERP pages to check.** Choices: top 20 (`pages=2`), top 50 (`pages=5`), top 100 (`pages=10`); accept any other number. Tell the user the time cost: ~10 s per page per keyword. For example, 14 keywords at top 100 is about 25-30 min, versus ~8 min at top 20. Google often stops early: one query ended at page 8 with 72 results and an "omitted some entries" note. The report then says `not in top 72 (Google ended at page 8)`; that's Google's limit, not a failed check. The script doesn't click "repeat the search with the omitted results included", so positions reflect what a normal searcher sees.
 
-Deep checks mean many more Google requests, so CAPTCHAs are more likely: a 10-page check from a home IP with no VPN hit one partway through. At top 50/100 for many keywords, mention that a VPN (which allows IP rotation) helps.
+Deep checks mean many more Google requests, so CAPTCHAs are more likely: a 10-page check from a home IP with no VPN hit one partway through. At top 50/100 for many keywords, mention that a VPN (which allows IP rotation) helps. With the updated timing, ~6–10 s per page per keyword (was ~10 s).
 
 **VPN.** A VPN is optional. Offer:
 
@@ -83,17 +89,17 @@ Repeat until it reports `done` (each call re-loads the script; state persists):
 
 ```python
 exec(open(...rank_check.py...).read(), globals())
-print(rc_run(4))   # 4 keywords per call, ~30-45 s each
+print(rc_run(4))   # 4 keywords per call, ~20-30 s each
 ```
 
-- Use timeout_s 600. Give the user a one-line progress update between batches.
+- Use timeout_s 600. Give the user a one-line progress update between batches. Before reporting totals or finalizing a partial run, use the `rc_finish()` report/CSV row count as the source of truth: a batch may complete a keyword before returning a CAPTCHA on the next one. The updated timings target ~6–10 s per page per keyword.
 - First keyword also clicks Google's footer **Update location** so the footer reads "<place> - From your device"; `rc_run` reports the footer location, so confirm it shows the intended place.
-- If it returns `CAPTCHA`, the script has already closed the window, and its message says what to do next based on the VPN mode. This is the user's preferred method; don't hand the CAPTCHA to the user first:
-  - `vpn='agent'`: note the current IP, wait ~10 s. Then computer_use: Surfshark -> **Disconnect** (or **Pause**), wait ~5 s, click the country under Recent locations (**Continue** if asked). Poll ipinfo until it shows the right country **and a different IP**. If the IP is unchanged, pick another city from the search box (for example "Chicago" or "Dallas").
-  - `vpn='user'`: ask the user to reconnect or switch servers, and wait for their confirmation.
-  - `vpn='none'`: wait ~60 s.
-  - Then `print(rc_new_window())` and `print(rc_run(4))`. The same keyword is retried, earlier results are kept. `rc_new_window` re-checks the window IP and flags `SAME IP` if a reconnect didn't change it.
-  - After 3 consecutive CAPTCHAs (`MAX_ROTATIONS`), `rc_run` returns `CAPTCHA_GIVE_UP` and **leaves the window open**. Only then ask the user to solve it there, or to pause. Once they say done, call `rc_run` again.
+- The purple cursor overlay is attached to the page DOM and disappears on navigation. Re-inject it after Google navigations when the tracker does not maintain it; an overlay on the initial blank/search page alone does not verify visible cursor movement during result inspection. When a user says they will clear a CAPTCHA, first open the Google search in their verified live Chrome and show them that tab; only ask them to solve it if an actual challenge is displayed.
+- Handle CAPTCHA according to the exact return message; the script may leave the search window open and ask the user to solve it, or close it and require a new window. Never solve or bypass it programmatically. Before asking the user to intervene, inspect the actual live Google tab/screenshot; do not infer a CAPTCHA from an earlier report or transient state. If the user says no CAPTCHA is present, verify the page and resume the pending query rather than asking them to solve one.
+  - If the message says the window is **left open** and asks the user to solve the challenge, wait for the user to confirm they solved it, then resume with `rc_run(4)`; earlier results are retained and the pending keyword is retried.
+  - If the script closes the window and asks for a VPN/IP change: `vpn='agent'`: note the current IP, wait ~10 s. Then computer_use: Surfshark -> **Disconnect** (or **Pause**), wait ~5 s, click the country under Recent locations (**Continue** if asked). Poll ipinfo until it shows the right country **and a different IP**. If the IP is unchanged, pick another city from the search box (for example "Chicago" or "Dallas"). `vpn='user'`: ask the user to reconnect or switch servers and wait for confirmation. `vpn='none'`: wait ~60 s.
+  - After the requested recovery, call `rc_new_window()` if the search window was closed, then resume with `rc_run(4)`. `rc_new_window` re-checks the window IP and flags `SAME IP` if a reconnect didn't change it.
+  - After 3 consecutive CAPTCHAs (`MAX_ROTATIONS`), `rc_run` returns `CAPTCHA_GIVE_UP` and leaves the window open; only then ask the user to solve it there or pause. Once they say done, call `rc_run` again.
 - `NO_WINDOW` means a CAPTCHA closed the window and the rotation steps above haven't been done yet.
 - If it returns `HIDDEN`: the window lost visibility (covered/minimised; Chrome throttles it and CDP calls time out). Ask the user to leave the Chrome window visible, then retry.
 
@@ -126,7 +132,7 @@ If Hermes turned the VPN on (`vpn='agent'`), disconnect it (computer_use: Surfsh
 - Never solve or bypass a CAPTCHA programmatically. Retry per step 4 and hand it to the user only after 3 failed attempts.
 - Never connect a VPN without the user choosing that in step 2, and never touch a VPN the user runs themselves.
 - Position counts organic results only (ads, local pack, PAA, AI Overview excluded). `also_appears` lists other links to the client domain on the page (e.g. local-pack Website button).
-- Don't edit the client's Google Sheet unless asked; offer to paste the results in.
+- Leave the source workbook unchanged by default and deliver the CSV report for the user to add. If the user explicitly requests a workbook update, only write the agreed scope; when the user says they will add/import the CSV themselves, stop workbook edits and deliver the CSV. For a paused/partial run, include only completed checks and clearly state how many keywords remain unchecked.
 - Don't repeat passwords seen in client sheets.
 - After changing the skill, give the user a short plain-language report: what changed, what was tested (with real numbers), and what's left. Mention side effects on their machine (VPN state, Google flags on their normal Chrome).
 

@@ -12,7 +12,7 @@ metadata:
 
 # Live Browser Control (user's real Chrome)
 
-For tasks the user wants done in *their* Chrome, using their tabs, profiles, and logins, the way the Claude Chrome extension works. Hermes' default `browser_exec` session is a separate headless Chromium with no logins, so attach to the live browser first.
+For tasks the user wants done in *their* Chrome, using their tabs, profiles, and logins, the way the Claude Chrome extension works. Hermes' default `browser_exec` session is a separate headless Chromium with no logins, so attach to the live browser first. For Google rank checks, the user's standing requirement is live Chrome with a visible cursor only—never use search APIs or a separate/headless browser; if live Chrome is not attached and verified, stop and report the missing connection instead of falling back.
 
 ## When to Use
 
