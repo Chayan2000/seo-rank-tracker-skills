@@ -20,6 +20,23 @@ Load `live-browser-control` too. The default `browser_exec` session is a separat
 
 **Hard requirement — no silent fallback:** never use `web_search`, `web_extract`, a search API, HTTP/fetch requests, or a separate default/headless browser to obtain or report ranks. These are not visible human-style checks. Before the first query, verify the session's `navigator.userAgent` is not `HeadlessChrome`, `Target.getTargets` contains the intended live Chrome search window, and the visible purple cursor overlay is present. If any check fails or the live-browser skill/script is unavailable, stop and report `BLOCKED — NOT CHECKED`, naming the missing prerequisite. Do not return API-derived positions as though they came from the visible workflow. This applies to retries and resumed runs too.
 
+## ⚡ MANDATORY STARTUP SEQUENCE (run this FIRST in every new chat before any rank check)
+
+**STOP. Do not proceed until ALL steps complete.**
+
+1. **Verify skills loaded:** Call `skills_list()` and confirm `geo-rank-tracker` and `live-browser-control` both appear. If missing → install from repo (see Dependency preflight), then `skill_view` both.
+
+2. **Attach to live Chrome (session `mychrome`):**
+   - Run `browser_exec` (session=`mychrome`): `js("navigator.userAgent")` + `cdp('Target.getTargets')`
+   - If `HeadlessChrome` or only `about:blank` tabs → NOT attached. Follow `live-browser-control` Step 2 (chrome://inspect toggle → set `browser.cdp_url` → verify).
+   - If attached → list tab titles to user and confirm "Live Chrome attached."
+
+3. **Verify visible cursor works:** In the attached session, run the cursor injection JS from `rank_check.py` (`_CURSOR_JS`). Confirm purple cursor appears in user's Chrome.
+
+4. **Only after ALL 3 verified** → proceed to gather inputs (Step 1) and run `rc_setup`.
+
+**If any step fails:** Report `BLOCKED — NOT CHECKED: <specific reason>` and stop. Do not use search APIs, headless browser, or any fallback.
+
 ## Dependency and profile preflight
 
 Before collecting inputs, confirm `live-browser-control` and this `geo-rank-tracker` skill both load with their full content, including the rank script and references. If either is missing, install the repository's `web/live-browser-control` and `seo/geo-rank-tracker` directories into the **active profile's** skills directory, preserving those category folders (for example, Windows default: `%LOCALAPPDATA%\\hermes\\skills\\web` and `...\\seo`; POSIX default: `~/.hermes/skills/web` and `.../seo`, or use the active `$HERMES_HOME/skills`). Follow the repository README for the source checkout. Do not create stub replacements or copy only `SKILL.md`: the tracker depends on its `scripts/rank_check.py` and browser references. After installing, verify both appear in `skills_list` and reload each with `skill_view` before continuing. If the source files or active profile path are unavailable, report blocked and name the setup needed; don't attempt a rank check.
