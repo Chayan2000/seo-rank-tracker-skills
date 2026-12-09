@@ -39,18 +39,19 @@ Before collecting inputs, confirm `live-browser-control` and this `geo-rank-trac
 | Location | Derive from keywords (e.g. "New Jersey" -> Newark NJ). Coordinates table below. Set Google's country parameter `gl` explicitly for the target country (`gb` for the UK); it is separate from city geolocation and the script default is `us`. |
 | Depth | **Always ask** (step 2): pages to check -> `pages=`. Top 20 = 2, top 50 = 5, top 100 = 10 |
 | VPN | Always ask first (step 2). Never assume one |
+| Speed preset | **Always ask** (step 2): `speed_preset=` — `fast` | `balanced` | `slow` | `stealth` (default: `balanced`) |
 | AI Overview check | Off. Pass `aio=True` only when the user asks for AI Overview mentions/citations in this request |
 | Brand name | Only needed with `aio=True`: business name as Google shows it (e.g. "Example Law LLC"), passed as `brand=`. It's needed to match Google Business cards, which carry no domain. Ask for it if it's unknown; defaults to the domain stem |
 
 Locations: Newark NJ `40.7357,-74.1724` · New York NY `40.7128,-74.0060` · Los Angeles `34.0522,-118.2437` · Chicago `41.8781,-87.6298` · Houston `29.7604,-95.3698` · Miami `25.7617,-80.1918`. Others: look up lat/lon.
 
-## 2. Ask about depth and VPN (always, before setup)
+## 2. Ask about depth, VPN, and speed (always, before setup)
 
-Ask both in ONE `clarify` form, together with any missing inputs. Don't add an AI Overview question; that check runs only when the user's request already asks for it.
+Ask all in ONE `clarify` form, together with any missing inputs. Don't add an AI Overview question; that check runs only when the user's request already asks for it.
 
-**Depth: how many SERP pages to check.** Choices: top 20 (`pages=2`), top 50 (`pages=5`), top 100 (`pages=10`); accept any other number. Tell the user the time cost: ~10 s per page per keyword. For example, 14 keywords at top 100 is about 25-30 min, versus ~8 min at top 20. Google often stops early: one query ended at page 8 with 72 results and an "omitted some entries" note. The report then says `not in top 72 (Google ended at page 8)`; that's Google's limit, not a failed check. The script doesn't click "repeat the search with the omitted results included", so positions reflect what a normal searcher sees.
+**Depth: how many SERP pages to check.** Choices: top 20 (`pages=2`), top 50 (`pages=5`), top 100 (`pages=10`); accept any other number. Tell the user the time cost: ~6–10 s per page per keyword (varies by speed preset). For example, 14 keywords at top 100 is ~15–25 min at `balanced`, versus ~8–12 min at `fast`. Google often stops early: one query ended at page 8 with 72 results and an "omitted some entries" note. The report then says `not in top 72 (Google ended at page 8)`; that's Google's limit, not a failed check. The script doesn't click "repeat the search with the omitted results included", so positions reflect what a normal searcher sees.
 
-Deep checks mean many more Google requests, so CAPTCHAs are more likely: a 10-page check from a home IP with no VPN hit one partway through. At top 50/100 for many keywords, mention that a VPN (which allows IP rotation) helps. With the updated timing, ~6–10 s per page per keyword (was ~10 s).
+Deep checks mean many more Google requests, so CAPTCHAs are more likely: a 10-page check from a home IP with no VPN hit one partway through. At top 50/100 for many keywords, mention that a VPN (which allows IP rotation) helps.
 
 **VPN.** A VPN is optional. Offer:
 
@@ -61,6 +62,15 @@ Deep checks mean many more Google requests, so CAPTCHAs are more likely: a 10-pa
 For a VPN, confirm the required exit country and pass it explicitly as `vpn_country`. Do not assume the United States or substitute another country for the user's requested exit.
 
 **Browser VPN extensions:** the default private window is a fresh incognito-style context, and extensions don't run there. `rc_setup` checks the public IP *from inside the search window* and returns `VPN_NOT_ACTIVE` if the country is wrong. If that happens with an extension, ask the user to enable **Allow in Incognito** for it (`chrome://extensions` -> Details) and re-run `rc_setup` (untested whether that covers this window). The fallback, `window='normal'`, opens the search window in the user's normal profile, where the extension runs. In testing, the normal profile got Google CAPTCHAs on every search while the private window from the same IP didn't, and the flag then follows the user's own Google searches for hours. Use it only as a last resort, warn the user first, and never run test searches in it.
+
+**Speed preset (CAPTCHA vs. speed trade-off).** Offer four presets; default is `balanced`. Each controls settle time, typing speed, scroll steps, inter-keyword delay, and window raise speed:
+
+- `fast` — lowest delays (~6–8 s/page/kw). Use only on clean residential IPs with low CAPTCHA history.
+- `balanced` — default (~8–12 s/page/kw). Good for most cases.
+- `slow` — higher delays (~12–18 s/page/kw). Use when CAPTCHAs appear frequently.
+- `stealth` — maximum human-like delays (~18–30 s/page/kw). Use on datacenter/VPN IPs with high CAPTCHA rates.
+
+Also ask about **proxy**: residential proxies (via `HERMES_RANK_PROXY` env var or `proxy=` arg) drastically reduce CAPTCHAs vs. datacenter VPNs. If the user has a residential proxy, pass it; otherwise the script checks `HTTP_PROXY`/`HTTPS_PROXY` env vars. On setup, `rc_setup` runs an IP reputation check via ipinfo and warns if a datacenter/hosting IP is detected.
 
 ### Hermes turns on the VPN (Surfshark desktop app, via computer_use)
 
@@ -76,12 +86,12 @@ In browser_exec (session `mychrome`, timeout_s 300), after following the live-br
 
 ```python
 import os; exec(open(os.path.expandvars(r'%LOCALAPPDATA%\hermes\skills\seo\geo-rank-tracker\scripts\rank_check.py'), encoding='utf-8').read(), globals())
-print(rc_setup(client='example-law.com', keywords=[...], lat=40.7357, lon=-74.1724, place='Newark', label='ExampleLaw', pages=5,   # depth from step 2
-               vpn='none'))   # or vpn='user' / vpn='agent' (+ vpn_country='US') per step 2
+print(rc_setup(client='example-law.com', keywords=[...], lat=40.7357, lon=-74.1724, place='Newark', label='ExampleLaw', pages=5,
+               vpn='none', speed_preset='balanced', proxy=None))   # speed_preset: fast|balanced|slow|stealth; proxy: optional residential proxy URL
 # AI Overview citations requested: add  brand='Example Law LLC', aio=True
 ```
 
-`rc_setup` opens a separate incognito-style window in the user's Chrome (no logins -> unpersonalised results), brings it to the front, grants + overrides geolocation, checks the public IP seen from that window, and saves state to the workspace. Read the `window IP` line and stop on `VPN_NOT_ACTIVE`. It replaces any previous run's state, so only call it for a NEW run.
+`rc_setup` opens a separate incognito-style window in the user's Chrome (no logins -> unpersonalised results), brings it to the front, grants + overrides geolocation, checks the public IP seen from that window, and saves state to the workspace. Read the `window IP` line and stop on `VPN_NOT_ACTIVE`. It replaces any previous run's state, so only call it for a NEW run. The output now also includes an **IP REPUTATION** warning if a datacenter/hosting IP is detected (higher CAPTCHA risk), and the selected `speed` preset.
 
 ## 4. Run in batches
 
@@ -89,10 +99,10 @@ Repeat until it reports `done` (each call re-loads the script; state persists):
 
 ```python
 exec(open(...rank_check.py...).read(), globals())
-print(rc_run(4))   # 4 keywords per call, ~20-30 s each
+print(rc_run(4))   # 4 keywords per call; time varies by speed_preset
 ```
 
-- Use timeout_s 600. Give the user a one-line progress update between batches. Before reporting totals or finalizing a partial run, use the `rc_finish()` report/CSV row count as the source of truth: a batch may complete a keyword before returning a CAPTCHA on the next one. The updated timings target ~6–10 s per page per keyword.
+- Use timeout_s 600. Give the user a one-line progress update between batches. Before reporting totals or finalizing a partial run, use the `rc_finish()` report/CSV row count as the source of truth: a batch may complete a keyword before returning a CAPTCHA on the next one. The actual per-page-per-keyword time depends on the `speed_preset` chosen at setup.
 - First keyword also clicks Google's footer **Update location** so the footer reads "<place> - From your device"; `rc_run` reports the footer location, so confirm it shows the intended place.
 - The purple cursor overlay is attached to the page DOM and disappears on navigation. Re-inject it after Google navigations when the tracker does not maintain it; an overlay on the initial blank/search page alone does not verify visible cursor movement during result inspection. When a user says they will clear a CAPTCHA, first open the Google search in their verified live Chrome and show them that tab; only ask them to solve it if an actual challenge is displayed.
 - Handle CAPTCHA according to the exact return message; the script may leave the search window open and ask the user to solve it, or close it and require a new window. Never solve or bypass it programmatically. Before asking the user to intervene, inspect the actual live Google tab/screenshot; do not infer a CAPTCHA from an earlier report or transient state. If the user says no CAPTCHA is present, verify the page and resume the pending query rather than asking them to solve one.

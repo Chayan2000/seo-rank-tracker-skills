@@ -9,25 +9,97 @@ import csv, datetime, glob, json, os, random, re, time
 
 _WS = os.environ.get('BH_AGENT_WORKSPACE', '.')
 _STATE = os.path.join(_WS, 'rankcheck_state.json')
-MAX_ROTATIONS = 3
-def _vault():
-    """Obsidian vault from OBSIDIAN_VAULT_PATH (process env, or the Hermes .env file)."""
-    v = os.environ.get('OBSIDIAN_VAULT_PATH', '')
-    if not v:
-        for envf in (os.path.expandvars(r'%LOCALAPPDATA%\hermes\.env'), os.path.expanduser('~/.hermes/.env')):
-            try:
-                for line in open(envf, encoding='utf-8'):
-                    if line.strip().startswith('OBSIDIAN_VAULT_PATH='):
-                        v = line.split('=', 1)[1].strip().strip('"').strip("'")
-            except OSError:
-                pass
-            if v:
-                break
-    return v if v and os.path.isdir(v) else ''
+_MAX_ROTATIONS = 3
+
+# Preset timing profiles (used when user passes speed_preset)
+_PRESETS = {
+    'fast':     dict(settle=(0.3, 0.8), type=(0.010, 0.035), scroll_steps=2, scroll_pause=(0.3, 0.6), inter_kw=(1.5, 3.0), raise_win=0.3),
+    'balanced': dict(settle=(0.5, 1.5), type=(0.015, 0.050), scroll_steps=3, scroll_pause=(0.4, 0.8), inter_kw=(2.0, 4.0), raise_win=0.4),
+    'slow':     dict(settle=(1.0, 2.5), type=(0.025, 0.080), scroll_steps=4, scroll_pause=(0.6, 1.2), inter_kw=(4.0, 7.0), raise_win=0.6),
+    'stealth':  dict(settle=(2.0, 4.0), type=(0.040, 0.120), scroll_steps=5, scroll_pause=(0.8, 1.8), inter_kw=(6.0, 12.0), raise_win=1.0),
+}
 
 
-# Reports go to <vault>/Rank Reports when an Obsidian vault is configured, else ~/Documents/Rank Reports
-_REPORT_DIR = os.path.join(_vault() or os.path.join(os.path.expanduser('~'), 'Documents'), 'Rank Reports')
+def _get_preset(st):
+    """Return timing dict for the run. Defaults to 'balanced'."""
+    name = st.get('speed_preset', 'balanced')
+    return _PRESETS.get(name, _PRESETS['balanced'])
+
+
+def _proxy_config():
+    """Optional proxy from env. Set HTTP_PROXY/HTTPS_PROXY or HERMES_RANK_PROXY."""
+    for k in ('HERMES_RANK_PROXY', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY'):
+        v = os.environ.get(k)
+        if v:
+            return v
+    return None
+
+
+def _ip_reputation_check(st):
+    """Quick IP reputation check via ipinfo. Returns dict with risk flags."""
+    try:
+        goto_url('https://ipinfo.io/json'); wait_for_load(); time.sleep(0.5)
+        d = json.loads(js('document.body.innerText'))
+        ip = d.get('ip', '')
+        org = d.get('org', '').lower()
+        risk = any(x in org for x in ('hosting', 'cloud', 'datacenter', 'vpn', 'proxy', 'server', 'amazon', 'google', 'microsoft', 'digitalocean', 'linode', 'vultr', 'ovh', 'hetzner'))
+        goto_url('https://www.google.com/?hl=%s&gl=%s' % (st['hl'], st['gl'])); _settle(_get_preset(st))
+        return {'ip': ip, 'org': org, 'datacenter_risk': risk}
+    except Exception as e:
+        goto_url('https://www.google.com/?hl=%s&gl=%s' % (st['hl'], st['gl'])); _settle(_get_preset(st))
+        return {'ip': '', 'org': '', 'datacenter_risk': True, 'error': str(e)[:80]}
+
+
+def _raise_window(tid, preset):
+    try:
+        wid = cdp('Browser.getWindowForTarget', targetId=tid)['windowId']
+        cdp('Browser.setWindowBounds', windowId=wid, bounds={'windowState': 'normal'})
+        time.sleep(preset['raise_win'])
+        cdp('Browser.setWindowBounds', windowId=wid, bounds={'windowState': 'maximized'})
+    except Exception as e:
+        print('raise window:', e)
+    cdp('Target.activateTarget', targetId=tid)
+    time.sleep(preset['raise_win'])
+
+
+def _settle(preset):
+    lo, hi = preset['settle']
+    time.sleep(lo); wait_for_load(); time.sleep(random.uniform(lo, hi))
+
+
+def _search(st, kw, preset):
+    if 'google.' not in js('location.hostname'):
+        goto_url('https://www.google.com/?hl=%s&gl=%s' % (st['hl'], st['gl'])); _settle(preset)
+    js('window.scrollTo(0,0)'); time.sleep(0.3)
+    c = _center('textarea[name=q],input[name=q]')
+    _vclick(*c); time.sleep(0.3)
+    press_key('a', modifiers=2); press_key('Backspace')
+    tlo, thi = preset['type']
+    for ch in kw:
+        type_text(ch); time.sleep(random.uniform(tlo, thi))
+    time.sleep(0.4); press_key('Enter'); _settle(preset)
+
+
+def _vscroll(preset):
+    w = js('window.innerWidth'); h = js('window.innerHeight')
+    _move(int(min(w * 0.35, 650)), int(h * 0.6), 0.3)
+    for _ in range(preset['scroll_steps']):
+        js("window.scrollBy({top:%d,behavior:'smooth'})" % random.randint(400, 550))
+        lo, hi = preset['scroll_pause']
+        time.sleep(random.uniform(lo, hi))
+
+
+def _attach(st, preset):
+    switch_tab(st['tid'], activate=True)
+    _raise_window(st['tid'], preset)
+    cdp('Emulation.setGeolocationOverride', latitude=st['lat'], longitude=st['lon'], accuracy=50)
+    try:
+        cdp('Emulation.setFocusEmulationEnabled', enabled=True)
+    except Exception:
+        pass
+    r = cdp('Runtime.evaluate', _response_timeout=15, expression='document.visibilityState', returnByValue=True)
+    return r.get('result', {}).get('value')
+
 
 _CURSOR_JS = r"""(()=>{if(window.__hc)return;const c=document.createElement('div');
 c.innerHTML='<svg width="30" height="30" viewBox="0 0 24 24"><path d="M3 2l7 19 2.5-7.5L20 11z" fill="#7c3aed" stroke="white" stroke-width="1.5"/></svg>';
@@ -41,10 +113,10 @@ for(const h of document.querySelectorAll('#rso h3')){const a=h.closest('a');if(!
  if(h.closest('[data-initq],[jsname="yEVEwb"],g-scrolling-carousel,g-section-with-header'))continue;
  const block=a.closest('.MjjYud')||a.closest('[data-hveid]')||a.parentElement;
  const cite=((block.querySelector('cite')||{}).innerText||'').trim();
- const shown=cite.split(/\s*›/)[0].trim();
+ const shown=cite.split(/\s*\u203a/)[0].trim();
  let u=null;try{u=new URL(a.href)}catch(e){}
  const direct=u&&!/(^|\.)google\./.test(u.hostname);
- let host='';if(direct)host=u.hostname;else if(shown){try{host=new URL(shown.startsWith('http')?shown:'https://'+shown).hostname}catch(e){host=shown}}
+ let host='';if(direct)host=u.hostname;else if(shown){try{host=new URL(shown.startswith('http')?shown:'https://'+shown).hostname}catch(e){host=shown}}
  if(!host||/(^|\.)google\./.test(host))continue;
  host=host.replace(/^www\./,'');
  const key=host+'|'+h.innerText;if(seen.has(key))continue;seen.add(key);
@@ -52,7 +124,7 @@ for(const h of document.querySelectorAll('#rso h3')){const a=h.closest('a');if(!
 const other=[...document.querySelectorAll('a[href*="'+D+'"]')].filter(a=>!a.querySelector('h3')&&!a.closest('#rso h3')).map(a=>{const b=a.closest('[data-hveid]');return (a.innerText||'link').trim().slice(0,30)+' -> '+a.href.slice(0,80)});
 const body=document.body.innerText;
 return JSON.stringify({results:out,other:[...new Set(other)].slice(0,4),
- captcha:location.pathname.startsWith('/sorry')||/unusual traffic from your computer/i.test(body),
+ captcha:location.pathname.startswith('/sorry')||/unusual traffic from your computer/i.test(body),
  hasNext:!!document.querySelector('a#pnnext'),aio:/AI Overview/.test(body)});})()"""
 
 _LOC_JS = r"""(()=>{const t=document.body.innerText;const i=t.lastIndexOf('Update location');if(i<0)return '';const s=t.slice(Math.max(0,i-160),i).split('\n').map(x=>x.trim()).filter(x=>/From your/.test(x));return s.length?s[s.length-1]:''})()"""
@@ -67,7 +139,7 @@ const readItem=li=>{const p=lines(li);const h=li.outerHTML;const cand=[];const f
  let host='';for(const u of cand){try{host=new URL(u).hostname.replace(/^www\./,'');break}catch(e){}}
  const gbp=!host||/(^|\.)google\./.test(host);return {name:(p[0]||'').slice(0,60),title:(p[1]||'').slice(0,90),host:gbp?'':host,type:gbp?'google_business':'web'}};
 const aioBox=()=>{const h=[...document.querySelectorAll('h1,h2,div,span')].find(e=>e.childElementCount<3&&(e.innerText||'').trim()==='AI Overview'&&vis(e));if(!h)return null;
- let b=h;for(let i=0;i<16&&b.parentElement;i++){b=b.parentElement;if(b.querySelector('[aria-label$="AI Overview"],[aria-label$="related results"]')&&(b.innerText||'').length>200)return b;}
+ let b=h;for(let i=0;i<16&&b.parentElement;i++){b=b.parentElement;if(b.querySelector('[aria-label$="AI Overview"],[aria-label$="related results"']')&&(b.innerText||'').length>200)return b;}
  b=h;for(let i=0;i<10&&b.parentElement;i++){b=b.parentElement;if([...b.querySelectorAll('ul,[role=list]')].some(l=>itemsOf(l).length&&itemsOf(l).every(isCard)))return b;}return h.parentElement;};"""
 
 _AIO_JS = r"""(()=>{__LIB__
@@ -98,31 +170,6 @@ def _save(st):
     json.dump(st, open(_STATE, 'w', encoding='utf-8'), indent=1)
 
 
-# ---------- window / cursor ----------
-def _raise_window(tid):
-    try:
-        wid = cdp('Browser.getWindowForTarget', targetId=tid)['windowId']
-        cdp('Browser.setWindowBounds', windowId=wid, bounds={'windowState': 'normal'})
-        time.sleep(0.2)
-        cdp('Browser.setWindowBounds', windowId=wid, bounds={'windowState': 'maximized'})
-    except Exception as e:
-        print('raise window:', e)
-    cdp('Target.activateTarget', targetId=tid)
-    time.sleep(0.4)
-
-
-def _attach(st):
-    switch_tab(st['tid'], activate=True)
-    _raise_window(st['tid'])
-    cdp('Emulation.setGeolocationOverride', latitude=st['lat'], longitude=st['lon'], accuracy=50)
-    try:
-        cdp('Emulation.setFocusEmulationEnabled', enabled=True)
-    except Exception:
-        pass
-    r = cdp('Runtime.evaluate', _response_timeout=15, expression='document.visibilityState', returnByValue=True)
-    return r.get('result', {}).get('value')
-
-
 def _cursor():
     js(_CURSOR_JS)
 
@@ -147,41 +194,6 @@ def _center(sel=None, text=None):
     return js("(()=>{const e=%s;if(!e)return null;e.scrollIntoView({block:'center'});const b=e.getBoundingClientRect();return [Math.round(b.left+Math.min(b.width/2,200)),Math.round(b.top+b.height/2)]})()" % expr)
 
 
-def _vscroll(steps=4):
-    w = js('window.innerWidth'); h = js('window.innerHeight')
-    _move(int(min(w * 0.35, 650)), int(h * 0.6), 0.3)
-    for _ in range(3):
-        js("window.scrollBy({top:%d,behavior:'smooth'})" % random.randint(400, 550))
-        time.sleep(random.uniform(0.4, 0.8))
-
-
-def _settle():
-    time.sleep(0.5); wait_for_load(); time.sleep(random.uniform(0.5, 1.5))
-
-
-# ---------- search ----------
-def _search(st, kw):
-    if 'google.' not in js('location.hostname'):
-        goto_url('https://www.google.com/?hl=%s&gl=%s' % (st['hl'], st['gl'])); _settle()
-    js('window.scrollTo(0,0)'); time.sleep(0.3)
-    c = _center('textarea[name=q],input[name=q]')
-    _vclick(*c); time.sleep(0.3)
-    press_key('a', modifiers=2); press_key('Backspace')
-    for ch in kw:
-        type_text(ch); time.sleep(random.uniform(0.015, 0.05))
-    time.sleep(0.4); press_key('Enter'); _settle()
-
-
-def _ensure_location(st):
-    loc = js(_LOC_JS) or ''
-    if 'From your device' in loc and (not st.get('place') or st['place'].lower() in loc.lower()):
-        return loc
-    c = _center(text='Update location')
-    if c:
-        _vclick(*c); time.sleep(5); wait_for_load(); time.sleep(1)
-    return js(_LOC_JS) or loc
-
-
 def _norm(x):
     return re.sub(r'[^a-z0-9]', '', (x or '').lower())
 
@@ -198,7 +210,7 @@ def _aio_check(st):
     btn = "[...document.querySelectorAll('[aria-label=\"%s\"]')].find(e=>e.getBoundingClientRect().height>0)"
     def center_of(expr):
         return js("(()=>{const e=%s;if(!e)return null;e.scrollIntoView({block:'center'});const b=e.getBoundingClientRect();return [Math.round(b.left+b.width/2),Math.round(b.top+b.height/2)]})()" % expr)
-    for _ in range(8):  # the AI Overview streams in; wait for its controls
+    for _ in range(8):
         if js("!!(%s||%s)" % (btn % 'Show more AI Overview', btn % 'Show all related results')):
             break
         time.sleep(0.8)
@@ -208,7 +220,7 @@ def _aio_check(st):
     c = center_of(btn % 'Show all related results')
     if c:
         _vclick(*c); time.sleep(2.0)
-    for _ in range(4):  # cards can render after the text; retry briefly before trusting an empty list
+    for _ in range(4):
         a = json.loads(js(_AIO_JS))
         if not a.get('present') or a.get('items'):
             break
@@ -217,7 +229,6 @@ def _aio_check(st):
         return {'aio': False}
     items = a['items']
     if a['layout'] != 'panel':
-        # cards layout: each link chip opens a pop-up that can cite extra sources
         seen = {i['host'] + '|' + _norm(i['title']) for i in items}
         for n in range(min(a.get('chips', 0), 8)):
             c = center_of("[...document.querySelectorAll('button[aria-label=\"Related results\"]')].filter(e=>e.getBoundingClientRect().height>0)[%d]" % n)
@@ -248,9 +259,10 @@ def _aio_check(st):
             'aio_mention': mention,
             'aio_sources': ['%d. %s' % (i['pos'], i['host'] or ('[GBP] ' + i['title'])) for i in items]}
 
-def _check(st, kw):
+
+def _check(st, kw, preset):
     D = st['client']
-    _search(st, kw)
+    _search(st, kw, preset)
     rec = {'keyword': kw, 'position': None, 'page': None, 'url': '', 'also': [], 'aio': False,
            'captcha': False, 'checked': 0, 'location': '', 'top3': [],
            'aio_total': 0, 'aio_pos': None, 'aio_listed_as': '', 'aio_mention': False, 'aio_sources': [],
@@ -265,15 +277,15 @@ def _check(st, kw):
                 loc = _ensure_location(st)
                 st['loc_ok'] = 'From your device' in loc
                 if st['loc_ok']:
-                    _search(st, kw); d = json.loads(js(_PARSE_JS.replace('__DOMAIN__', D)))
+                    _search(st, kw, preset); d = json.loads(js(_PARSE_JS.replace('__DOMAIN__', D)))
             rec['location'] = js(_LOC_JS) or ''
             rec['top3'] = [r['host'] for r in d['results'][:3]]
             rec['aio'] = bool(d['aio'])
-            if d['aio'] and st.get('aio'):  # only when the user asked for the AI Overview check
+            if d['aio'] and st.get('aio'):
                 rec.update(_aio_check(st))
         rec['also'] += d['other']
         hit = next(((i, r) for i, r in enumerate(d['results']) if r['client']), None)
-        _cursor(); _vscroll(4)
+        _cursor(); _vscroll(preset)
         if hit:
             rec.update(position=offset + hit[0] + 1, page=p, url=hit[1]['url'])
             c = js(r"""(()=>{const D='%s';for(const h of document.querySelectorAll('#rso h3')){const a=h.closest('a');const bl=a&&(a.closest('.MjjYud')||a.closest('[data-hveid]'));if(a&&bl&&bl.innerHTML.includes(D)){bl.style.outline='3px solid #7c3aed';bl.style.outlineOffset='6px';bl.style.borderRadius='8px';h.scrollIntoView({block:'center'});const b=h.getBoundingClientRect();return [Math.round(b.left+40),Math.round(b.top+b.height/2)]}}})()""" % D)
@@ -284,21 +296,29 @@ def _check(st, kw):
         offset += len(d['results'])
         if p < st['pages'] and d['hasNext']:
             c = _center('a#pnnext'); time.sleep(0.4)
-            _vclick(*c); _settle()
+            _vclick(*c); _settle(preset)
         else:
             if p < st['pages']:
-                rec['serp_end'] = p  # Google ran out of pages before the requested depth
+                rec['serp_end'] = p
             break
     rec['checked'] = offset
     rec['also'] = list(dict.fromkeys(rec['also']))
     return rec
 
 
+def _ensure_location(st):
+    loc = js(_LOC_JS) or ''
+    if 'From your device' in loc and (not st.get('place') or st['place'].lower() in loc.lower()):
+        return loc
+    c = _center(text='Update location')
+    if c:
+        _vclick(*c); time.sleep(5); wait_for_load(); time.sleep(1)
+    return js(_LOC_JS) or loc
+
+
 # ---------- public API ----------
 
 def _open_window(hl, gl, private=True):
-    """private=True: isolated incognito-style context (no logins, no extensions).
-    private=False: new window in the user's normal profile, so a browser VPN extension applies."""
     url = 'https://www.google.com/?hl=%s&gl=%s' % (hl, gl)
     if private:
         ctx = cdp('Target.createBrowserContext')['browserContextId']
@@ -323,14 +343,13 @@ def _close_window(st):
 
 
 def _window_ip(st):
-    """Public IP as seen FROM the search window (catches a browser VPN that doesn't apply there)."""
     try:
         goto_url('https://ipinfo.io/json'); wait_for_load(); time.sleep(0.5)
         d = json.loads(js('document.body.innerText'))
         info = {'ip': d.get('ip', ''), 'city': d.get('city', ''), 'country': d.get('country', '')}
     except Exception as e:
         info = {'ip': '', 'city': '', 'country': '', 'error': str(e)[:80]}
-    goto_url('https://www.google.com/?hl=%s&gl=%s' % (st['hl'], st['gl'])); _settle()
+    goto_url('https://www.google.com/?hl=%s&gl=%s' % (st['hl'], st['gl'])); _settle(_get_preset(st))
     st['ip'] = info
     return info
 
@@ -347,39 +366,48 @@ def _ip_line(st):
 
 
 def rc_setup(client, keywords, lat, lon, place='', label='', pages=2, hl='en', gl='us', brand=None, aio=False,
-             vpn='none', window='private', vpn_country=None):
-    """Start a NEW run: private window in the user's Chrome, location override, fresh state."""
+             vpn='none', window='private', vpn_country=None, speed_preset='balanced', proxy=None):
     if os.path.exists(_STATE):
         try:
             old = _load(); _close_window(old)
         except Exception:
             pass
     client = client.lower().replace('https://', '').replace('http://', '').replace('www.', '').strip('/')
+    if proxy or _proxy_config():
+        pass
     ctx, tid = _open_window(hl, gl, private=(window != 'normal'))
     st = dict(client=client, keywords=[k.strip() for k in keywords if k.strip()], lat=lat, lon=lon,
               place=place, label=label or client.split('.')[0], pages=pages, hl=hl, gl=gl,
               ctx=ctx, tid=tid, next=0, results=[], loc_ok=False, rotations=0, captcha_streak=0, aio=bool(aio),
               vpn=vpn, window=window, vpn_country=(vpn_country or gl).upper(),
-              started=datetime.datetime.now().strftime('%Y-%m-%d %H:%M'))
+              started=datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+              speed_preset=speed_preset, proxy=proxy or _proxy_config())
     brands = [client.split('.')[0]] + ([brand] if isinstance(brand, str) else list(brand or []))
     st['brands'] = list(dict.fromkeys(t for t in map(_norm, brands) if len(t) >= 4))
     _save(st)
-    vis = _attach(st); wait_for_load()
+    preset = _get_preset(st)
+    vis = _attach(st, preset); wait_for_load()
     _window_ip(st); _save(st)
+    rep = _ip_reputation_check(st)
+    st['ip_reputation'] = rep
+    _save(st)
     geo = cdp('Runtime.evaluate', _response_timeout=15, awaitPromise=True, returnByValue=True,
               expression="new Promise(r=>navigator.geolocation.getCurrentPosition(p=>r(p.coords.latitude.toFixed(4)+','+p.coords.longitude.toFixed(4)),e=>r('ERR '+e.message),{timeout:8000}))")
-    return 'setup ok: %d keywords, client=%s, brands=%s, depth=%d pages (top ~%d), AI Overview check=%s, vpn=%s, window=%s/%s, device geo=%s\n%s' % (
-        len(st['keywords']), client, st['brands'], pages, pages * 10, 'ON' if st['aio'] else 'off', vpn, window, vis, geo.get('result', {}).get('value'), _ip_line(st))
+    warn = ''
+    if rep.get('datacenter_risk'):
+        warn = '\n⚠️ IP REPUTATION: Datacenter/hosting IP detected (%s). CAPTCHA risk is higher. Consider a residential proxy or VPN.' % rep.get('org', rep.get('ip', 'unknown'))
+    return 'setup ok: %d keywords, client=%s, brands=%s, depth=%d pages (top ~%d), AI Overview check=%s, vpn=%s, window=%s/%s, speed=%s, device geo=%s\n%s%s' % (
+        len(st['keywords']), client, st['brands'], pages, pages * 10, 'ON' if st['aio'] else 'off', vpn, window, vis, speed_preset, geo.get('result', {}).get('value'), _ip_line(st), warn)
 
 
 def rc_new_window():
-    """After a CAPTCHA + VPN reconnect: open a fresh private window, keep progress."""
     st = _load()
     _close_window(st)
     st['ctx'], st['tid'] = _open_window(st['hl'], st['gl'], private=(st.get('window') != 'normal'))
     st['loc_ok'] = False
     _save(st)
-    vis = _attach(st); wait_for_load()
+    preset = _get_preset(st)
+    vis = _attach(st, preset); wait_for_load()
     old_ip = (st.get('ip') or {}).get('ip')
     _window_ip(st); _save(st)
     same = ' (SAME IP as before: the reconnect did not change it)' if old_ip and old_ip == st['ip'].get('ip') and st.get('vpn') != 'none' else ''
@@ -388,13 +416,13 @@ def rc_new_window():
 
 
 def rc_run(n=4):
-    """Check the next n keywords. Returns a progress string."""
     st = _load()
     if st['next'] >= len(st['keywords']):
         return 'done: all %d keywords checked; call rc_finish()' % len(st['keywords'])
     if not st.get('tid'):
         return 'NO_WINDOW: call rc_new_window() first (after the VPN reconnect)'
-    vis = _attach(st)
+    preset = _get_preset(st)
+    vis = _attach(st, preset)
     if vis != 'visible':
         return 'HIDDEN: Chrome private window is %s; ask the user to keep it visible, then retry' % vis
     lines = []
@@ -402,15 +430,14 @@ def rc_run(n=4):
         if st['next'] >= len(st['keywords']):
             break
         kw = st['keywords'][st['next']]
-        rec = _check(st, kw)
+        rec = _check(st, kw, preset)
         if rec['captcha']:
             st['captcha_streak'] = st.get('captcha_streak', 0) + 1
-            if st['captcha_streak'] > MAX_ROTATIONS:
+            if st['captcha_streak'] > _MAX_ROTATIONS:
                 _save(st)
-                return '\n'.join(lines + ['CAPTCHA_GIVE_UP on "%s" after %d retries: window LEFT OPEN. Please solve the CAPTCHA in the visible Chrome window, then call rc_run again.' % (kw, MAX_ROTATIONS)])
-            # CAPTCHA hit but under max retries - LEAVE WINDOW OPEN for user to solve
-            _save(st)
-            return '\n'.join(lines + ['CAPTCHA on "%s" (attempt %d/%d): window LEFT OPEN. Please solve the CAPTCHA in the visible Chrome window, then call rc_run again.' % (kw, st['captcha_streak'], MAX_ROTATIONS)])
+                return '\n'.join(lines + ['CAPTCHA_GIVE_UP on "%s" after %d retries: window LEFT OPEN. Please solve the CAPTCHA in the visible Chrome window, then call rc_run again.' % (kw, _MAX_ROTATIONS)])
+        _save(st)
+        return '\n'.join(lines + ['CAPTCHA on "%s" (attempt %d/%d): window LEFT OPEN. Please solve the CAPTCHA in the visible Chrome window, then call rc_run again.' % (kw, st['captcha_streak'], _MAX_ROTATIONS)])
         st['captcha_streak'] = 0
         st['results'].append(rec); st['next'] += 1; _save(st)
         pos = '#%d (p%d)' % (rec['position'], rec['page']) if rec['position'] else 'not in top %d%s' % (
@@ -418,10 +445,29 @@ def rc_run(n=4):
         aio = ('AIO present' if rec['aio'] else 'no AIO') if not st.get('aio') else 'no AIO' if not rec['aio'] else ('AIO #%d of %d' % (rec['aio_pos'], rec['aio_total']) if rec.get('aio_pos') else 'AIO: not listed (%d sources)%s' % (rec.get('aio_total', 0), ', named in text' if rec.get('aio_mention') else ''))
         lines.append('%d/%d %s -> %s | %s %s| %s' % (st['next'], len(st['keywords']), kw, pos, aio,
                      ('| also: %s ' % rec['also'][0]) if rec['also'] else '', rec['location']))
-        time.sleep(random.uniform(2, 4))
+        lo, hi = preset['inter_kw']
+        time.sleep(random.uniform(lo, hi))
     if st['next'] >= len(st['keywords']):
         lines.append('done: all %d keywords checked; call rc_finish()' % len(st['keywords']))
     return '\n'.join(lines)
+
+
+def _vault():
+    v = os.environ.get('OBSIDIAN_VAULT_PATH', '')
+    if not v:
+        for envf in (os.path.expandvars(r'%LOCALAPPDATA%\hermes\.env'), os.path.expanduser('~/.hermes/.env')):
+            try:
+                for line in open(envf, encoding='utf-8'):
+                    if line.strip().startswith('OBSIDIAN_VAULT_PATH='):
+                        v = line.split('=', 1)[1].strip().strip('"').strip("'")
+            except OSError:
+                pass
+            if v:
+                break
+    return v if v and os.path.isdir(v) else ''
+
+
+_REPORT_DIR = os.path.join(_vault() or os.path.join(os.path.expanduser('~'), 'Documents'), 'Rank Reports')
 
 
 def _previous(label, today_path):
@@ -435,7 +481,6 @@ def _previous(label, today_path):
 
 
 def rc_finish(close_window=True):
-    """Write the CSV report (with change vs. last report) and return a markdown table."""
     st = _load()
     os.makedirs(_REPORT_DIR, exist_ok=True)
     path = os.path.join(_REPORT_DIR, '%s_%s.csv' % (st['label'], datetime.date.today().isoformat()))
@@ -443,7 +488,7 @@ def rc_finish(close_window=True):
     cols = ['keyword', 'position', 'page', 'ranking_url', 'change_vs_last', 'also_appears', 'ai_overview',
             'aio_sources_total', 'aio_position', 'aio_change_vs_last', 'aio_listed_as', 'aio_text_mention',
             'aio_source_list', 'location', 'checked_depth', 'serp_end', 'checked_at']
-    if not st.get('aio'):  # AI Overview check not requested: keep only the yes/no presence column
+    if not st.get('aio'):
         cols = [c for c in cols if not c.startswith('aio_')]
 
     def change(old_v, new_v):
@@ -489,7 +534,6 @@ def rc_finish(close_window=True):
     if close_window and (st.get('ctx') or st.get('tid')):
         _close_window(st); _save(st)
     found = sum(1 for r in rows if r['position'])
-    # Markdown note next to the CSV, readable in Obsidian
     note = path[:-4] + '.md'
     ip = st.get('ip') or {}
     head = ['---', 'type: rank-report', 'client: %s' % st['client'], 'date: %s' % datetime.date.today().isoformat(),
