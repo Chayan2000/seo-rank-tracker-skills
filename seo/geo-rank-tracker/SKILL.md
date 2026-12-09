@@ -26,16 +26,22 @@ Load `live-browser-control` too. The default `browser_exec` session is a separat
 
 1. **Verify skills loaded:** Call `skills_list()` and confirm `geo-rank-tracker` and `live-browser-control` both appear. If missing → install from repo (see Dependency preflight), then `skill_view` both.
 
-2. **Attach to live Chrome (session `mychrome`):**
+2. **Attach to live Chrome (session `mychrome`) — with AUTO-RECONNECT:**
    - Run `browser_exec` (session=`mychrome`): `js("navigator.userAgent")` + `cdp('Target.getTargets')`
-   - If `HeadlessChrome` or only `about:blank` tabs → NOT attached. Follow `live-browser-control` Step 2 (chrome://inspect toggle → set `browser.cdp_url` → verify).
-   - If attached → list tab titles to user and confirm "Live Chrome attached."
+   - **If `HeadlessChrome` or only `about:blank` tabs → STALE CONNECTION.** Auto-reconnect:
+     a. Read `%LOCALAPPDATA%/Google/Chrome/User Data/DevToolsActivePort` (line 1: port, line 2: `/devtools/browser/<uuid>`)
+     b. `hermes config set browser.cdp_url ws://127.0.0.1:<port>/devtools/browser/<uuid>`
+     c. Wait 2s, then re-run `cdp('Target.getTargets')` in a NEW `browser_exec` call (session=`mychrome`)
+     d. If still `HeadlessChrome` → ask user: "Enable 'Allow remote debugging' at chrome://inspect/#remote-debugging, then say 'reconnect Chrome'"
+   - If attached (real Chrome tabs listed) → show tab titles to user and confirm "Live Chrome attached."
 
 3. **Verify visible cursor works:** In the attached session, run the cursor injection JS from `rank_check.py` (`_CURSOR_JS`). Confirm purple cursor appears in user's Chrome.
 
 4. **Only after ALL 3 verified** → proceed to gather inputs (Step 1) and run `rc_setup`.
 
 **If any step fails:** Report `BLOCKED — NOT CHECKED: <specific reason>` and stop. Do not use search APIs, headless browser, or any fallback.
+
+**Why this keeps happening:** Chrome's CDP UUID (in DevToolsActivePort) changes on EVERY restart. The saved `browser.cdp_url` becomes invalid. The auto-reconnect above fixes it automatically in most cases.
 
 ## Dependency and profile preflight
 
